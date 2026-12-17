@@ -155,6 +155,10 @@ pub struct AppOptions {
     pub debug: bool,
     #[serde(default)]
     pub display_toolbar_labels: bool,
+    /// macOS: also show the app's menus in a strip under the title bar.
+    #[cfg(target_os = "macos")]
+    #[serde(default)]
+    pub show_window_menus: bool,
     #[serde(default = "default_true")]
     pub midi_import_detect_atrs: bool,
     #[serde(default)]
@@ -193,14 +197,27 @@ fn default_metro_drum() -> u8 {
 fn default_zoom() -> f32 {
     1.0
 }
+/// Theme used for new installs and when the saved theme no longer exists.
+/// Windows keeps the original "rSynth Dark"; macOS defaults to "Logic Dark".
+#[cfg(not(target_os = "macos"))]
+pub const DEFAULT_THEME_NAME: &str = "rSynth Dark";
+#[cfg(target_os = "macos")]
+pub const DEFAULT_THEME_NAME: &str = "Logic Dark";
+
+/// Name of the original dark theme (the macOS build has no rSynth, so it is renamed there).
+#[cfg(not(target_os = "macos"))]
+const RSYNTH_DARK_THEME_NAME: &str = "rSynth Dark";
+#[cfg(target_os = "macos")]
+const RSYNTH_DARK_THEME_NAME: &str = "Ocean Dark";
+
 fn default_theme_name() -> String {
-    "rSynth Dark".to_string()
+    DEFAULT_THEME_NAME.to_string()
 }
 
 pub fn builtin_themes() -> Vec<Theme> {
     vec![
         Theme {
-            name: "rSynth Dark".to_string(),
+            name: RSYNTH_DARK_THEME_NAME.to_string(),
             built_in: true,
             font_normal_size: 13.0,
             font_small_size: 10.5,
@@ -268,6 +285,30 @@ pub fn builtin_themes() -> Vec<Theme> {
                 accent: [0x25, 0x63, 0xEB],
             },
         },
+        // Logic Pro-style neutral dark theme (the default on macOS).
+        Theme {
+            name: "Logic Dark".to_string(),
+            built_in: true,
+            font_normal_size: 13.0,
+            font_small_size: 10.5,
+            horizontal_padding: 4.5,
+            colors: ThemeColors {
+                background: [0x1E, 0x1E, 0x20],
+                lines: [0x3A, 0x3A, 0x3E],
+                bar_lines: [0x6C, 0x6C, 0x72],
+                tuning_text: [0x9A, 0x9A, 0xA0],
+                numbers: [0xEC, 0xEC, 0xEE],
+                effects: [0xF2, 0xC1, 0x4E],
+                track_effects: [0x5E, 0xD0, 0x8C],
+                blank_line_text: [0xB8, 0xB8, 0xBE],
+                note_highlight: [0x2C, 0x4A, 0x6E],
+                chrome_bg: [0x2B, 0x2B, 0x2E],
+                chrome_surface: [0x3D, 0x3D, 0x41],
+                chrome_border: [0x14, 0x14, 0x16],
+                chrome_text: [0xDE, 0xDE, 0xE2],
+                accent: [0x3A, 0x8D, 0xF5],
+            },
+        },
     ]
 }
 
@@ -289,11 +330,13 @@ impl Default for AppOptions {
             accent_first_beat: true,
             metronome_drum: 37,
             zoom: 1.0,
-            active_theme_name: "rSynth Dark".to_string(),
+            active_theme_name: DEFAULT_THEME_NAME.to_string(),
             fonts: FontSettings::default(),
             recent_files: Vec::new(),
             debug: false,
             display_toolbar_labels: false,
+            #[cfg(target_os = "macos")]
+            show_window_menus: false,
             midi_import_detect_atrs: true,
             midi_import_tuning_mode: MidiImportTuningMode::Smart,
             midi_import_detect_non_ringing: true,
@@ -356,6 +399,10 @@ impl AppOptions {
     }
 
     pub fn app_data_dir() -> Option<PathBuf> {
+        #[cfg(target_os = "macos")]
+        if let Some(home) = std::env::var_os("HOME") {
+            return Some(PathBuf::from(home).join("Library/Application Support/Rabit"));
+        }
         #[cfg(target_os = "windows")]
         let base = std::env::var_os("APPDATA").map(PathBuf::from);
         #[cfg(not(target_os = "windows"))]
@@ -449,7 +496,7 @@ impl AppOptions {
         }
 
         if !opts.themes.iter().any(|t| t.name == opts.active_theme_name) {
-            opts.active_theme_name = "rSynth Dark".to_string();
+            opts.active_theme_name = DEFAULT_THEME_NAME.to_string();
         }
         opts
     }
@@ -473,6 +520,11 @@ impl AppOptions {
                     if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) {
                         if let Ok(raw) = std::fs::read_to_string(&path) {
                             if let Ok(parsed) = serde_json::from_str::<Theme>(&raw) {
+                                // macOS: skip built-in themes exported by older builds that no longer ship.
+                                #[cfg(target_os = "macos")]
+                                if parsed.built_in && !themes.iter().any(|t| t.name == parsed.name) {
+                                    continue;
+                                }
                                 if let Some(existing) = themes.iter_mut().find(|t| t.name == parsed.name) {
                                     *existing = parsed;
                                 } else {

@@ -2,7 +2,12 @@ use crate::editor::{
     EditorState, FadeShape, MidiExistingPlacement, MidiImportDest, MidiImportMapping,
 };
 use crate::ipc::read_clipboard_text_os;
+#[cfg(not(target_os = "macos"))]
 use crate::midi::{probe_rsynth_pipe, MidiEngine, RSYNTH_PIPE_PORT_NAME};
+#[cfg(target_os = "macos")]
+use crate::midi::{MidiEngine, BUILTIN_SYNTH_PORT_NAME};
+#[cfg(target_os = "macos")]
+use super::widgets::{checkbox, radio_value};
 use crate::midi2tab::{MidiImportSettings, SmfTrackInfo, MAX_RABIT_TRACKS};
 use crate::model::{
     gm_drum_kit_emoji, gm_drum_kit_name, gm_instrument_emoji, track_fx, track_instrument_emoji,
@@ -258,7 +263,16 @@ pub enum ActiveDialog {
         doc_name: String,
         dirty_count: usize,
     },
+    #[cfg(not(target_os = "macos"))]
     RsynthNotDetected {
+        current_track_only: bool,
+        start_plain: usize,
+        preserve_start_pos: bool,
+    },
+    /// macOS: the chosen CoreMIDI output is not connected.
+    #[cfg(target_os = "macos")]
+    MidiOutputUnavailable {
+        port_name: String,
         current_track_only: bool,
         start_plain: usize,
         preserve_start_pos: bool,
@@ -432,7 +446,7 @@ pub fn render_active_dialog(
                         cols[0].add_space(4.0);
 
                         cols[0].horizontal(|ui| {
-                            ui.checkbox(en_tempo, "Tempo:");
+                            checkbox(ui, en_tempo, "Tempo:");
                             ui.add_enabled(*en_tempo, egui::DragValue::new(tempo_val).range(30..=500));
                             if ui.add_enabled(*en_tempo, egui::Button::new("Tap...")).clicked() {
                                 *tap_open = !*tap_open;
@@ -468,7 +482,7 @@ pub fn render_active_dialog(
 
                         cols[0].add_space(4.0);
                         cols[0].horizontal(|ui| {
-                            ui.checkbox(en_instr, "Instrument:");
+                            checkbox(ui, en_instr, "Instrument:");
                             let cur_em = if is_ch10 {
                                 gm_drum_kit_emoji(*prog_val)
                             } else {
@@ -516,7 +530,7 @@ pub fn render_active_dialog(
 
                         cols[0].add_space(6.0);
                         cols[0].horizontal(|ui| {
-                            ui.checkbox(en_volume, "Volume:");
+                            checkbox(ui, en_volume, "Volume:");
                             ui.add_enabled(
                                 *en_volume,
                                 egui::Slider::new(vol_val, 0..=127).show_value(false),
@@ -541,7 +555,7 @@ pub fn render_active_dialog(
                             .num_columns(3)
                             .spacing([8.0, 10.0])
                             .show(&mut cols[1], |ui| {
-                                ui.checkbox(en_pitch_bend, "Pitch Bend:");
+                                checkbox(ui, en_pitch_bend, "Pitch Bend:");
                                 ui.add_enabled(
                                     *en_pitch_bend,
                                     egui::Slider::new(pb_val, -2400..=2400).show_value(false),
@@ -552,7 +566,7 @@ pub fn render_active_dialog(
                                 );
                                 ui.end_row();
 
-                                ui.checkbox(en_modulation, "Modulation:");
+                                checkbox(ui, en_modulation, "Modulation:");
                                 ui.add_enabled(
                                     *en_modulation,
                                     egui::Slider::new(mod_val, 0..=127).show_value(false),
@@ -563,7 +577,7 @@ pub fn render_active_dialog(
                                 );
                                 ui.end_row();
 
-                                ui.checkbox(en_pan, "Pan:");
+                                checkbox(ui, en_pan, "Pan:");
                                 ui.add_enabled(
                                     *en_pan,
                                     egui::Slider::new(pan_val, 0..=127).show_value(false),
@@ -574,7 +588,7 @@ pub fn render_active_dialog(
                                 );
                                 ui.end_row();
 
-                                ui.checkbox(en_reverb, "Reverb:");
+                                checkbox(ui, en_reverb, "Reverb:");
                                 ui.add_enabled(
                                     *en_reverb,
                                     egui::Slider::new(reverb_val, 0..=127).show_value(false),
@@ -585,7 +599,7 @@ pub fn render_active_dialog(
                                 );
                                 ui.end_row();
 
-                                ui.checkbox(en_chorus, "Chorus:");
+                                checkbox(ui, en_chorus, "Chorus:");
                                 ui.add_enabled(
                                     *en_chorus,
                                     egui::Slider::new(chorus_val, 0..=127).show_value(false),
@@ -705,11 +719,11 @@ pub fn render_active_dialog(
                             ui.strong("Fade:");
                             ui.add_space(4.0);
                             let mut cc_changed = false;
-                            cc_changed |= ui.checkbox(fade_volume, "Volume").changed();
-                            cc_changed |= ui.checkbox(fade_pan, "Pan").changed();
-                            cc_changed |= ui.checkbox(fade_modulation, "Modulation").changed();
-                            cc_changed |= ui.checkbox(fade_reverb, "Reverb").changed();
-                            cc_changed |= ui.checkbox(fade_chorus, "Chorus").changed();
+                            cc_changed |= checkbox(ui, fade_volume, "Volume").changed();
+                            cc_changed |= checkbox(ui, fade_pan, "Pan").changed();
+                            cc_changed |= checkbox(ui, fade_modulation, "Modulation").changed();
+                            cc_changed |= checkbox(ui, fade_reverb, "Reverb").changed();
+                            cc_changed |= checkbox(ui, fade_chorus, "Chorus").changed();
                             if cc_changed
                                 && (*fade_volume
                                     || *fade_pan
@@ -723,7 +737,7 @@ pub fn render_active_dialog(
                             }
 
                             ui.add_space(2.0);
-                            if ui.checkbox(fade_pitch_bend, "Pitch Bend").changed() && *fade_pitch_bend
+                            if checkbox(ui, fade_pitch_bend, "Pitch Bend").changed() && *fade_pitch_bend
                             {
                                 *fade_volume = false;
                                 *fade_pan = false;
@@ -800,11 +814,11 @@ pub fn render_active_dialog(
                             ui.add_space(10.0);
                             ui.strong("Shape:");
                             ui.horizontal(|ui| {
-                                ui.radio_value(shape, FadeShape::Linear, "Linear")
+                                radio_value(ui, shape, FadeShape::Linear, "Linear")
                                     .on_hover_text("Constant rate of change from start to end");
-                                ui.radio_value(shape, FadeShape::Accel, "Accel")
+                                radio_value(ui, shape, FadeShape::Accel, "Accel")
                                     .on_hover_text("Starts gradually and changes faster toward the end");
-                                ui.radio_value(shape, FadeShape::Decel, "Decel")
+                                radio_value(ui, shape, FadeShape::Decel, "Decel")
                                     .on_hover_text("Changes quickly at first and eases smoothly into the end");
                             });
                         });
@@ -896,8 +910,8 @@ pub fn render_active_dialog(
                         }
                     });
                     ui.add_space(6.0);
-                    ui.radio_value(apply_initial, true, "Update Song Initial Tempo");
-                    ui.radio_value(apply_initial, false, "Insert Tempo Effect at Cursor");
+                    radio_value(ui, apply_initial, true, "Update Song Initial Tempo");
+                    radio_value(ui, apply_initial, false, "Insert Tempo Effect at Cursor");
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if ui.button("Apply").clicked() {
@@ -957,41 +971,46 @@ pub fn render_active_dialog(
 
                                     ui.strong("Behavior & Display");
                                     ui.separator();
-                                    ui.checkbox(&mut draft.scroll_bar_at_a_time, "Scroll a bar at a time");
-                                    ui.checkbox(
+                                    checkbox(ui, &mut draft.scroll_bar_at_a_time, "Scroll a bar at a time");
+                                    checkbox(ui, 
                                         &mut draft.mouse_wheel_vertical,
                                         "Mouse wheel scrolls vertically instead of horizontally",
                                     );
-                                    ui.checkbox(
+                                    checkbox(ui, 
                                         &mut draft.draw_numbers_transparently,
                                         "Draw fret numbers transparently over staff lines",
                                     );
-                                    ui.checkbox(
+                                    checkbox(ui, 
                                         &mut draft.always_keep_tuning_visible,
                                         "Always keep tuning gutter visible",
                                     );
-                                    ui.checkbox(
+                                    checkbox(ui, 
                                         &mut draft.hide_cursor_while_playing,
                                         "Hide editing cursor during playback",
                                     );
-                                    ui.checkbox(
+                                    checkbox(ui, 
                                         &mut draft.highlight_notes_during_playback,
                                         "Highlight played notes during playback",
                                     );
-                                    ui.checkbox(
+                                    checkbox(ui, 
                                         &mut draft.display_moving_bar_during_playback,
                                         "Display moving playhead bar during playback",
                                     );
-                                    ui.checkbox(
+                                    checkbox(ui, 
                                         &mut draft.rewind_on_stop,
                                         "Rewind cursor when stopping playback",
                                     );
-                                    ui.checkbox(
+                                    checkbox(ui, 
                                         &mut draft.display_toolbar_labels,
                                         "Display toolbar icon labels",
                                     );
+                                    #[cfg(target_os = "macos")]
+                                    checkbox(ui,
+                                        &mut draft.show_window_menus,
+                                        "Show menus in a strip below the title bar",
+                                    );
                                     ui.separator();
-                                    ui.checkbox(
+                                    checkbox(ui, 
                                         &mut draft.debug,
                                         "Debug mode: dump .tbt binary diagnostics to debug/ on Open & Save",
                                     );
@@ -1033,7 +1052,7 @@ pub fn render_active_dialog(
                                         } else if ui.small_button("Delete Theme").clicked() {
                                             let del = draft.active_theme_name.clone();
                                             draft.themes.retain(|t| t.name != del);
-                                            draft.active_theme_name = "rSynth Dark".to_string();
+                                            draft.active_theme_name = crate::theme::DEFAULT_THEME_NAME.to_string();
                                         }
                                     });
                                     ui.horizontal(|ui| {
@@ -1071,7 +1090,10 @@ pub fn render_active_dialog(
                                         }
                                     });
 
+                                    #[cfg(not(target_os = "macos"))]
                                     ui.weak("Themes (colors, fonts, padding) save individually to %APPDATA%\\rabit\\themes\\.");
+                                    #[cfg(target_os = "macos")]
+                                    ui.weak("Themes (colors, fonts, padding) save individually to ~/Library/Application Support/Rabit/themes/.");
                                     ui.separator();
 
                                     if let Some(active) = draft
@@ -1167,72 +1189,139 @@ pub fn render_active_dialog(
                                     }
                                 }
                                 OptionsTab::Play => {
-                                    let ports = MidiEngine::list_outputs();
-                                    let direct_link_live = probe_rsynth_pipe();
+                                    #[cfg(not(target_os = "macos"))]
+                                    {
+                                        let ports = MidiEngine::list_outputs();
+                                        let direct_link_live = probe_rsynth_pipe();
 
-                                    ui.strong("MIDI");
-                                    ui.separator();
-                                    ui.horizontal(|ui| {
-                                        ui.label("MIDI Output Device:");
-                                        let sel_lbl = if draft.preferred_midi_port.is_empty() {
-                                            "(Auto — Default Windows Synth)".to_string()
-                                        } else {
-                                            draft.preferred_midi_port.clone()
-                                        };
-                                        egui::ComboBox::from_id_salt("opt_midi_port")
-                                            .width(210.0)
-                                            .selected_text(sel_lbl)
-                                            .show_ui(ui, |ui| {
-                                                ui.selectable_value(
-                                                    &mut draft.preferred_midi_port,
-                                                    String::new(),
-                                                    "(Auto — Default Windows Synth)",
-                                                );
-                                                for p in &ports {
+                                        ui.strong("MIDI");
+                                        ui.separator();
+                                        ui.horizontal(|ui| {
+                                            ui.label("MIDI Output Device:");
+                                            let sel_lbl = if draft.preferred_midi_port.is_empty() {
+                                                "(Auto — Default Windows Synth)".to_string()
+                                            } else {
+                                                draft.preferred_midi_port.clone()
+                                            };
+                                            egui::ComboBox::from_id_salt("opt_midi_port")
+                                                .width(210.0)
+                                                .selected_text(sel_lbl)
+                                                .show_ui(ui, |ui| {
                                                     ui.selectable_value(
                                                         &mut draft.preferred_midi_port,
-                                                        p.name.clone(),
-                                                        &p.name,
+                                                        String::new(),
+                                                        "(Auto — Default Windows Synth)",
                                                     );
+                                                    for p in &ports {
+                                                        ui.selectable_value(
+                                                            &mut draft.preferred_midi_port,
+                                                            p.name.clone(),
+                                                            &p.name,
+                                                        );
+                                                    }
+                                                });
+                                            if direct_link_live {
+                                                ui.colored_label(
+                                                    egui::Color32::from_rgb(56, 217, 192),
+                                                    format!("{} rSynth detected", icon::CHECK_CIRCLE),
+                                                );
+                                            }
+                                        });
+                                        checkbox(ui, &mut draft.enable_bank_selection, "Enable bank selection");
+                                        ui.horizontal(|ui| {
+                                            if ui.small_button("Connect / Test").clicked() {
+                                                match midi.open_port(&draft.preferred_midi_port) {
+                                                    Ok(name) => {
+                                                        editor.status_notice =
+                                                            Some(format!("Connected MIDI: {name}"))
+                                                    }
+                                                    Err(e) => editor.status_notice = Some(e),
                                                 }
-                                            });
-                                        if direct_link_live {
+                                            }
+                                            if ui.small_button("Refresh Devices").clicked() {
+                                                editor.status_notice = Some(if probe_rsynth_pipe() {
+                                                    "Detected rSynth (Direct Link) pipe.".to_string()
+                                                } else {
+                                                    "Refreshed MIDI output devices.".to_string()
+                                                });
+                                            }
+                                        });
+                                        if !direct_link_live && draft.preferred_midi_port == RSYNTH_PIPE_PORT_NAME {
                                             ui.colored_label(
-                                                egui::Color32::from_rgb(56, 217, 192),
-                                                format!("{} rSynth detected", icon::CHECK_CIRCLE),
+                                                egui::Color32::from_rgb(245, 158, 11),
+                                                "rSynth (Direct Link) selected — launch rSynth to connect.",
                                             );
                                         }
-                                    });
-                                    ui.checkbox(&mut draft.enable_bank_selection, "Enable bank selection");
-                                    ui.horizontal(|ui| {
-                                        if ui.small_button("Connect / Test").clicked() {
-                                            match midi.open_port(&draft.preferred_midi_port) {
-                                                Ok(name) => {
-                                                    editor.status_notice =
-                                                        Some(format!("Connected MIDI: {name}"))
-                                                }
-                                                Err(e) => editor.status_notice = Some(e),
-                                            }
-                                        }
-                                        if ui.small_button("Refresh Devices").clicked() {
-                                            editor.status_notice = Some(if probe_rsynth_pipe() {
-                                                "Detected rSynth (Direct Link) pipe.".to_string()
+                                    }
+                                    #[cfg(target_os = "macos")]
+                                    {
+                                        let ports = MidiEngine::list_outputs();
+                                        let auto_label = format!("Automatic — {BUILTIN_SYNTH_PORT_NAME} (built-in)");
+
+                                        ui.strong("MIDI");
+                                        ui.separator();
+                                        ui.horizontal(|ui| {
+                                            ui.label("MIDI Output Device:");
+                                            let sel_lbl = if draft.preferred_midi_port.is_empty() {
+                                                auto_label.clone()
                                             } else {
-                                                "Refreshed MIDI output devices.".to_string()
-                                            });
+                                                draft.preferred_midi_port.clone()
+                                            };
+                                            egui::ComboBox::from_id_salt("opt_midi_port")
+                                                .width(240.0)
+                                                .selected_text(sel_lbl)
+                                                .show_ui(ui, |ui| {
+                                                    ui.selectable_value(
+                                                        &mut draft.preferred_midi_port,
+                                                        String::new(),
+                                                        &auto_label,
+                                                    );
+                                                    for p in &ports {
+                                                        if p.name == BUILTIN_SYNTH_PORT_NAME {
+                                                            continue;
+                                                        }
+                                                        ui.selectable_value(
+                                                            &mut draft.preferred_midi_port,
+                                                            p.name.clone(),
+                                                            &p.name,
+                                                        );
+                                                    }
+                                                });
+                                        });
+                                        ui.weak("Choose a CoreMIDI destination (IAC Driver, a hardware port or a software instrument) to play through another synth.");
+                                        checkbox(ui, &mut draft.enable_bank_selection, "Enable bank selection");
+                                        ui.horizontal(|ui| {
+                                            if ui.small_button("Connect / Test").clicked() {
+                                                match midi.open_port(&draft.preferred_midi_port) {
+                                                    Ok(name) => {
+                                                        editor.status_notice =
+                                                            Some(format!("Connected MIDI: {name}"))
+                                                    }
+                                                    Err(e) => editor.status_notice = Some(e),
+                                                }
+                                            }
+                                            if ui.small_button("Refresh Devices").clicked() {
+                                                editor.status_notice =
+                                                    Some("Refreshed MIDI output devices.".to_string());
+                                            }
+                                        });
+                                        if !draft.preferred_midi_port.is_empty()
+                                            && !ports.iter().any(|p| p.name == draft.preferred_midi_port)
+                                        {
+                                            ui.colored_label(
+                                                egui::Color32::from_rgb(245, 158, 11),
+                                                format!(
+                                                    "'{}' is not currently connected.",
+                                                    draft.preferred_midi_port
+                                                ),
+                                            );
                                         }
-                                    });
-                                    if !direct_link_live && draft.preferred_midi_port == RSYNTH_PIPE_PORT_NAME {
-                                        ui.colored_label(
-                                            egui::Color32::from_rgb(245, 158, 11),
-                                            "rSynth (Direct Link) selected — launch rSynth to connect.",
-                                        );
                                     }
 
                                     ui.add_space(10.0);
                                     ui.strong("Metronome");
                                     ui.separator();
-                                    ui.checkbox(&mut draft.metronome_enabled, "Enable metronome during playback");
+                                    checkbox(ui, &mut draft.metronome_enabled, "Enable metronome during playback");
                                     egui::Grid::new("opt_metro_grid")
                                         .num_columns(2)
                                         .spacing([14.0, 8.0])
@@ -1251,7 +1340,7 @@ pub fn render_active_dialog(
                                             ui.end_row();
 
                                             ui.label("");
-                                            ui.checkbox(
+                                            checkbox(ui, 
                                                 &mut draft.accent_first_beat,
                                                 "Accent first beat of bar",
                                             );
@@ -1293,24 +1382,24 @@ pub fn render_active_dialog(
                                     ui.separator();
                                     ui.label("Strings & Tuning for imported tracks:");
                                     ui.indent("midi_import_tuning_modes", |ui| {
-                                        ui.radio_value(
+                                        radio_value(ui, 
                                             &mut draft.midi_import_tuning_mode,
                                             MidiImportTuningMode::Standard,
                                             "Standard Guitar/Bass",
                                         );
-                                        ui.radio_value(
+                                        radio_value(ui, 
                                             &mut draft.midi_import_tuning_mode,
                                             MidiImportTuningMode::Smart,
                                             "Smart (Guitar for fretted instruments, Free-Form for wide-range/keys)",
                                         );
-                                        ui.radio_value(
+                                        radio_value(ui, 
                                             &mut draft.midi_import_tuning_mode,
                                             MidiImportTuningMode::AlwaysFreeForm,
                                             "Always Free-Form (7-string range fit)",
                                         );
                                     });
                                     ui.add_space(6.0);
-                                    ui.checkbox(
+                                    checkbox(ui, 
                                         &mut draft.midi_import_detect_non_ringing,
                                         "Attempt to detect a non-ringing track",
                                     );
@@ -1322,7 +1411,7 @@ pub fn render_active_dialog(
                                     ui.add_space(10.0);
                                     ui.strong("On all imports");
                                     ui.separator();
-                                    ui.checkbox(
+                                    checkbox(ui, 
                                         &mut draft.midi_import_detect_muted_strings,
                                         "Attempt to detect muted (x) strings",
                                     );
@@ -1331,7 +1420,7 @@ pub fn render_active_dialog(
                                         ui.weak("May interfere with genuine staccato notes");
                                     });
                                     ui.add_space(4.0);
-                                    ui.checkbox(
+                                    checkbox(ui, 
                                         &mut draft.midi_import_detect_atrs,
                                         "Attempt to detect alternate time regions (triplets, 32nds, tuplets)",
                                     );
@@ -1340,14 +1429,14 @@ pub fn render_active_dialog(
                                         ui.weak("Creates triplet/tuplet/32nd timing regions where notes do not align to plain 16ths");
                                     });
                                     ui.add_space(4.0);
-                                    ui.checkbox(
+                                    checkbox(ui, 
                                         &mut draft.midi_import_place_stops,
                                         "Attempt to match MIDI note duration with stops (*)",
                                     );
                                     ui.horizontal(|ui| {
                                         ui.add_space(22.0);
                                         ui.add_enabled_ui(draft.midi_import_place_stops, |ui| {
-                                            ui.checkbox(
+                                            checkbox(ui, 
                                                 &mut draft.midi_import_skip_close_stops,
                                                 "Do not place stops if the next note on that string is within",
                                             );
@@ -1474,8 +1563,13 @@ pub fn render_active_dialog(
                             }
 
                             ui.add_space(8.0);
+                            #[cfg(not(target_os = "macos"))]
                             ui.label(
                                 "A native Windows tablature workstation and MIDI player with fast editing and direct rSynth streaming.",
+                            );
+                            #[cfg(target_os = "macos")]
+                            ui.label(
+                                "A native macOS tablature workstation and MIDI player with fast editing and built-in General MIDI playback.",
                             );
                             ui.add_space(8.0);
                             ui.horizontal_wrapped(|ui| {
@@ -1495,10 +1589,19 @@ pub fn render_active_dialog(
                                 ui.label("'s research.");
                             });
                             ui.add_space(20.0);
+                            #[cfg(not(target_os = "macos"))]
                             ui.weak(
                                 egui::RichText::new("Written with Gemini, in Rust")
                                     .italics()
                                     .size(11.0),
+                            );
+                            #[cfg(target_os = "macos")]
+                            ui.weak(
+                                egui::RichText::new(
+                                    "Originally written for Windows with Gemini, in Rust.\nmacOS version by Claude.",
+                                )
+                                .italics()
+                                .size(11.0),
                             );
                         }).response;
 
@@ -1610,8 +1713,8 @@ pub fn render_active_dialog(
                     ui.label("Spaces per bar:");
                     ui.add(egui::DragValue::new(spaces_per_bar).range(4..=64));
                 });
-                ui.radio_value(at_end, true, "Append at end of song");
-                ui.radio_value(at_end, false, "Insert before current bar");
+                radio_value(ui, at_end, true, "Append at end of song");
+                radio_value(ui, at_end, false, "Insert before current bar");
                 ui.horizontal(|ui| {
                     if ui.button("Insert").clicked() {
                         editor.add_bars(*num_bars, *spaces_per_bar, *at_end);
@@ -1700,10 +1803,10 @@ pub fn render_active_dialog(
                 .show(ctx, |ui| {
                     if let Some(sel) = editor.selection {
                         let sel_count = sel.end_space.saturating_sub(sel.start_space) + 1;
-                        ui.radio_value(mode, AtrMode::Half32nd, "32nd note (2:1)");
-                        ui.radio_value(mode, AtrMode::Triplet, "Triplet (3:2)");
+                        radio_value(ui, mode, AtrMode::Half32nd, "32nd note (2:1)");
+                        radio_value(ui, mode, AtrMode::Triplet, "Triplet (3:2)");
                         ui.horizontal(|ui| {
-                            ui.radio_value(mode, AtrMode::Custom, "Custom ratio:");
+                            radio_value(ui, mode, AtrMode::Custom, "Custom ratio:");
                             let custom_en = *mode == AtrMode::Custom;
                             ui.add_enabled(custom_en, egui::Label::new("Fit"));
                             ui.add_enabled(
@@ -1864,11 +1967,11 @@ pub fn render_active_dialog(
             default_file_name,
         } => {
             egui::Window::new("Export Standard MIDI (.mid)").collapsible(false).show(ctx, |ui| {
-                ui.radio_value(all_tracks, true, "All Tracks");
-                ui.radio_value(all_tracks, false, "Current Track Only");
-                ui.checkbox(include_muted, "Include muted string ('x') events");
-                ui.checkbox(include_bank_selects, "Include Bank Select (CC0)");
-                ui.checkbox(include_repeats, "Include repeats");
+                radio_value(ui, all_tracks, true, "All Tracks");
+                radio_value(ui, all_tracks, false, "Current Track Only");
+                checkbox(ui, include_muted, "Include muted string ('x') events");
+                checkbox(ui, include_bank_selects, "Include Bank Select (CC0)");
+                checkbox(ui, include_repeats, "Include repeats");
                 ui.horizontal(|ui| {
                     if ui.button("Save MIDI...").clicked() {
                         let indices: Vec<usize> = if *all_tracks {
@@ -1914,9 +2017,9 @@ pub fn render_active_dialog(
                 .show(ctx, |ui| {
                     let mut regen = false;
                     ui.horizontal(|ui| {
-                        regen |= ui.radio_value(all_tracks, true, "All Tracks").changed();
-                        regen |= ui.radio_value(all_tracks, false, "Current Track").changed();
-                        regen |= ui.checkbox(break_at_bar, "Break at Bar Lines").changed();
+                        regen |= radio_value(ui, all_tracks, true, "All Tracks").changed();
+                        regen |= radio_value(ui, all_tracks, false, "Current Track").changed();
+                        regen |= checkbox(ui, break_at_bar, "Break at Bar Lines").changed();
                         ui.label("Width:");
                         regen |= ui.add(egui::DragValue::new(line_width).range(40..=140)).changed();
                     });
@@ -2067,6 +2170,8 @@ pub fn render_active_dialog(
                                     ("[ / ]", "Toggle Open Repeat / Set Close Repeat count"),
                                     ("Ctrl+#", "Time at Cursor & Song Duration"),
                                     ("F5 / F6 / F8", "Play Current Track / Play All Tracks / Stop Playback"),
+                                    #[cfg(target_os = "macos")]
+                                    ("⇧⌘↩ / ⌘↩ / ⌘.", "Play Current Track / Play All Tracks / Stop (Transport menu)"),
                                     ("Ctrl++ / Ctrl+- / Ctrl+0", "Zoom In / Zoom Out / Reset Zoom to 100% (or Ctrl+MouseWheel)"),
                                 ],
                             );
@@ -2171,6 +2276,7 @@ pub fn render_active_dialog(
                     });
                 });
         }
+        #[cfg(not(target_os = "macos"))]
         ActiveDialog::RsynthNotDetected {
             current_track_only,
             start_plain,
@@ -2199,6 +2305,66 @@ pub fn render_active_dialog(
                             );
                             ui.add_space(4.0);
                             ui.weak("Start rSynth to stream via Direct Link, or switch Rabit back to the default MIDI output device.");
+                        });
+                    });
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Switch to Default Output & Play").clicked() {
+                            dialog_action = DialogAction::SwitchFromRsynthToDefault {
+                                play_after: true,
+                                current_track_only: *current_track_only,
+                                start_plain: *start_plain,
+                                preserve_start_pos: *preserve_start_pos,
+                            };
+                            close = true;
+                        }
+                        if ui.button("Switch to Default Output").clicked() {
+                            dialog_action = DialogAction::SwitchFromRsynthToDefault {
+                                play_after: false,
+                                current_track_only: *current_track_only,
+                                start_plain: *start_plain,
+                                preserve_start_pos: *preserve_start_pos,
+                            };
+                            close = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+        }
+        #[cfg(target_os = "macos")]
+        ActiveDialog::MidiOutputUnavailable {
+            port_name,
+            current_track_only,
+            start_plain,
+            preserve_start_pos,
+        } => {
+            egui::Window::new("MIDI Output Unavailable")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .default_width(420.0)
+                .show(ctx, |ui| {
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(icon::WARNING)
+                                .size(24.0)
+                                .color(egui::Color32::from_rgb(245, 158, 11)),
+                        );
+                        ui.add_space(6.0);
+                        ui.vertical(|ui| {
+                            ui.add(
+                                egui::Label::new(format!(
+                                    "'{port_name}' is selected as your MIDI output, but it is not currently connected."
+                                ))
+                                .wrap_mode(egui::TextWrapMode::Wrap),
+                            );
+                            ui.add_space(4.0);
+                            ui.weak(format!(
+                                "Reconnect the device, or switch Rabit back to {BUILTIN_SYNTH_PORT_NAME}."
+                            ));
                         });
                     });
                     ui.add_space(10.0);
@@ -2688,7 +2854,7 @@ pub fn render_active_dialog(
                                                 }
                                             }
 
-                                            ui.checkbox(&mut state.rows[row_idx].import_fx, "FX")
+                                            checkbox(ui, &mut state.rows[row_idx].import_fx, "FX")
                                                 .on_hover_text(
                                                     "Import MIDI tempo, instrument, controller, and pitch-bend effects",
                                                 );
@@ -2737,12 +2903,12 @@ pub fn render_active_dialog(
                     // Bottom spanning pane: Placement + Track Budget + Import / Cancel
                     ui.strong("Existing Track Placement");
                     ui.horizontal(|ui| {
-                        ui.radio_value(
+                        radio_value(ui, 
                             &mut state.existing_placement,
                             MidiExistingPlacement::ReplaceFromStart,
                             "Replace existing track(s) from start",
                         );
-                        ui.radio_value(
+                        radio_value(ui, 
                             &mut state.existing_placement,
                             MidiExistingPlacement::InsertAtCursor,
                             "Insert at current cursor position",
@@ -3046,8 +3212,8 @@ fn render_track_properties_tabs(
             ui.add_space(8.0);
             ui.strong("Text Lines");
             ui.separator();
-            ui.checkbox(&mut draft.show_top_line_text, "Text Line on Top");
-            ui.checkbox(&mut draft.show_bottom_line_text, "Text Line on Bottom");
+            checkbox(ui, &mut draft.show_top_line_text, "Text Line on Top");
+            checkbox(ui, &mut draft.show_bottom_line_text, "Text Line on Bottom");
 
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -3204,7 +3370,7 @@ fn render_track_properties_tabs(
             ui.add_space(6.0);
             ui.strong("Options");
             ui.separator();
-            ui.checkbox(
+            checkbox(ui, 
                 &mut draft.display_midi_notes,
                 "Display MIDI key numbers instead of note names",
             );
@@ -3322,7 +3488,7 @@ fn render_track_properties_tabs(
 
                     ui.label("");
                     let mut let_notes_ring = !draft.dont_let_ring;
-                    if ui.checkbox(&mut let_notes_ring, "Let Notes Ring").changed() {
+                    if checkbox(ui, &mut let_notes_ring, "Let Notes Ring").changed() {
                         draft.dont_let_ring = !let_notes_ring;
                     }
                     ui.end_row();
@@ -3432,7 +3598,14 @@ fn shortcut_section(
         .min_col_width(170.0)
         .show(ui, |ui| {
             for &(keys, desc) in rows {
+                #[cfg(not(target_os = "macos"))]
                 ui.label(egui::RichText::new(keys).strong());
+                // macOS: show Mac key notation.
+                #[cfg(target_os = "macos")]
+                let desc = {
+                    ui.label(egui::RichText::new(super::sc(keys)).strong());
+                    desc.replace("(Ctrl adds", "(⌘ adds").replace("Ctrl+MouseWheel", "⌘-scroll or pinch")
+                };
                 ui.add(egui::Label::new(desc).wrap_mode(egui::TextWrapMode::Wrap));
                 ui.end_row();
             }
@@ -3553,6 +3726,7 @@ fn fmt_ms(ms: u64) -> String {
     format!("{mins:02}:{secs:02}.{hundredths:02}")
 }
 
+#[cfg(not(target_os = "macos"))]
 pub fn apply_theme_to_egui(ctx: &Context, colors: &ThemeColors) {
     let bg = ThemeColors::c(colors.chrome_bg);
     let surface = ThemeColors::c(colors.chrome_surface);
@@ -3578,4 +3752,130 @@ pub fn apply_theme_to_egui(ctx: &Context, colors: &ThemeColors) {
     visuals.selection.bg_fill = accent;
     style.visuals = visuals;
     ctx.set_style(style);
+}
+
+// Windows (and other non-macOS builds) keep egui's own checkbox and radio button.
+#[cfg(not(target_os = "macos"))]
+fn checkbox(ui: &mut egui::Ui, checked: &mut bool, text: impl Into<egui::WidgetText>) -> egui::Response {
+    ui.checkbox(checked, text)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn radio_value<V: PartialEq>(
+    ui: &mut egui::Ui,
+    current: &mut V,
+    alternative: V,
+    text: impl Into<egui::WidgetText>,
+) -> egui::Response {
+    ui.radio_value(current, alternative, text)
+}
+
+/// Shifts every RGB channel by `delta` (negative = darker).
+#[cfg(target_os = "macos")]
+pub fn shade(c: egui::Color32, delta: i16) -> egui::Color32 {
+    let f = |v: u8| (v as i16 + delta).clamp(0, 255) as u8;
+    egui::Color32::from_rgba_unmultiplied(f(c.r()), f(c.g()), f(c.b()), c.a())
+}
+
+/// Maps a Rabit theme onto egui visuals with a Logic Pro / macOS look:
+/// flat rounded controls, recessed fields, soft window shadows and SF-sized text.
+#[cfg(target_os = "macos")]
+pub fn apply_theme_to_egui(ctx: &Context, colors: &ThemeColors) {
+    use egui::{CornerRadius, FontFamily, FontId, Margin, Shadow, Stroke, TextStyle};
+
+    let bg = ThemeColors::c(colors.chrome_bg);
+    let surface = ThemeColors::c(colors.chrome_surface);
+    let border = ThemeColors::c(colors.chrome_border);
+    let text = ThemeColors::c(colors.chrome_text);
+    let accent = ThemeColors::c(colors.accent);
+
+    let mut style = (*ctx.style()).clone();
+    let is_light = (colors.chrome_bg[0] as u16 + colors.chrome_bg[1] as u16 + colors.chrome_bg[2] as u16) > 384;
+    let dir: i16 = if is_light { -1 } else { 1 };
+    let mut v = if is_light {
+        egui::Visuals::light()
+    } else {
+        egui::Visuals::dark()
+    };
+
+    let radius = CornerRadius::same(5);
+    v.panel_fill = bg;
+    v.window_fill = shade(bg, 3 * dir);
+    v.window_stroke = Stroke::new(1.0_f32, border);
+    v.window_corner_radius = CornerRadius::same(10);
+    v.window_shadow = Shadow {
+        offset: [0, 12],
+        blur: 36,
+        spread: 0,
+        color: egui::Color32::from_black_alpha(if is_light { 60 } else { 150 }),
+    };
+    v.popup_shadow = Shadow {
+        offset: [0, 6],
+        blur: 18,
+        spread: 0,
+        color: egui::Color32::from_black_alpha(if is_light { 45 } else { 120 }),
+    };
+    v.menu_corner_radius = CornerRadius::same(7);
+    v.faint_bg_color = shade(bg, 5 * dir);
+    v.extreme_bg_color = shade(bg, -11 * dir);
+    v.code_bg_color = v.extreme_bg_color;
+    v.hyperlink_color = shade(accent, 40 * dir);
+    v.selection.bg_fill = accent.linear_multiply(if is_light { 0.35 } else { 0.55 });
+    v.selection.stroke = Stroke::new(1.0_f32, text);
+    v.text_cursor.stroke = Stroke::new(2.0_f32, accent);
+    v.slider_trailing_fill = true;
+    v.handle_shape = egui::style::HandleShape::Circle;
+    v.striped = false;
+
+    let hairline = shade(bg, -9 * dir);
+    v.widgets.noninteractive.bg_fill = bg;
+    v.widgets.noninteractive.weak_bg_fill = bg;
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, shade(bg, 12 * dir));
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, text);
+    v.widgets.noninteractive.corner_radius = radius;
+
+    v.widgets.inactive.bg_fill = surface;
+    v.widgets.inactive.weak_bg_fill = surface;
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, hairline);
+    v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, text);
+    v.widgets.inactive.corner_radius = radius;
+    v.widgets.inactive.expansion = 0.0;
+
+    v.widgets.hovered.bg_fill = shade(surface, 10 * dir);
+    v.widgets.hovered.weak_bg_fill = shade(surface, 10 * dir);
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, shade(surface, 26 * dir));
+    v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, shade(text, 12 * dir));
+    v.widgets.hovered.corner_radius = radius;
+    v.widgets.hovered.expansion = 0.0;
+
+    v.widgets.active.bg_fill = shade(surface, 20 * dir);
+    v.widgets.active.weak_bg_fill = shade(surface, 20 * dir);
+    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, accent);
+    v.widgets.active.fg_stroke = Stroke::new(1.0_f32, shade(text, 18 * dir));
+    v.widgets.active.corner_radius = radius;
+    v.widgets.active.expansion = 0.0;
+
+    v.widgets.open.bg_fill = shade(surface, 6 * dir);
+    v.widgets.open.weak_bg_fill = shade(surface, 6 * dir);
+    v.widgets.open.bg_stroke = Stroke::new(1.0_f32, shade(surface, 20 * dir));
+    v.widgets.open.fg_stroke = Stroke::new(1.0_f32, text);
+    v.widgets.open.corner_radius = radius;
+
+    style.visuals = v;
+    style.spacing.button_padding = egui::vec2(9.0, 3.0);
+    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+    style.spacing.interact_size = egui::vec2(40.0, 22.0);
+    style.spacing.window_margin = Margin::same(14);
+    style.spacing.menu_margin = Margin::same(5);
+    style.spacing.scroll = egui::style::ScrollStyle::floating();
+    style.text_styles = [
+        (TextStyle::Small, FontId::new(10.5, FontFamily::Proportional)),
+        (TextStyle::Body, FontId::new(13.0, FontFamily::Proportional)),
+        (TextStyle::Button, FontId::new(13.0, FontFamily::Proportional)),
+        (TextStyle::Heading, FontId::new(16.0, FontFamily::Proportional)),
+        (TextStyle::Monospace, FontId::new(12.5, FontFamily::Monospace)),
+    ]
+    .into();
+    ctx.set_style(style);
+    super::widgets::set_accent(ctx, accent);
 }

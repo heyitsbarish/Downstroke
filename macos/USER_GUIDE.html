@@ -1,0 +1,1021 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rabit User Guide — Tablature Workstation &amp; MIDI Player</title>
+  <style>
+    :root {
+      --bg: #0b1219;
+      --surface: #111b24;
+      --surface-alt: #162330;
+      --border: #223446;
+      --text: #e6eef6;
+      --muted: #93a7bc;
+      --accent: #38d9c0;
+      --accent-soft: rgba(56, 217, 192, 0.14);
+      --indigo: #7c8cff;
+      --amber: #f5b942;
+      --code-bg: #080d12;
+      --kbd-bg: #1c2b3a;
+      --kbd-border: #30475e;
+      --sidebar-w: 278px;
+      --shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+    }
+
+    html[data-theme="light"] {
+      --bg: #f6f8fb;
+      --surface: #ffffff;
+      --surface-alt: #eef3f8;
+      --border: #d5e0eb;
+      --text: #16212c;
+      --muted: #526579;
+      --accent: #0d9488;
+      --accent-soft: rgba(13, 148, 136, 0.1);
+      --indigo: #4f46e5;
+      --amber: #b45309;
+      --code-bg: #f1f5f9;
+      --kbd-bg: #ffffff;
+      --kbd-border: #cbd5e1;
+      --shadow: 0 10px 28px rgba(15, 23, 42, 0.08);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    body {
+      margin: 0;
+      font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+      font-size: 15px;
+    }
+
+    a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+    a:hover {
+      text-decoration: underline;
+    }
+
+    code {
+      font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+      font-size: 0.88em;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      padding: 0.12em 0.42em;
+      border-radius: 4px;
+      color: var(--accent);
+    }
+
+    pre {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px 16px;
+      overflow-x: auto;
+      font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+      font-size: 13px;
+      line-height: 1.5;
+      color: var(--text);
+    }
+
+    kbd {
+      display: inline-block;
+      font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+      font-size: 0.82em;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 5px;
+      background: var(--kbd-bg);
+      border: 1px solid var(--kbd-border);
+      box-shadow: 0 1px 0 var(--kbd-border);
+      color: var(--text);
+      white-space: nowrap;
+    }
+
+    .layout {
+      display: flex;
+      min-height: 100vh;
+    }
+
+    /* Sidebar */
+    .sidebar {
+      width: var(--sidebar-w);
+      position: fixed;
+      top: 0;
+      left: 0;
+      bottom: 0;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      z-index: 20;
+    }
+
+    .brand {
+      padding: 18px 18px 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .brand-title {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .brand-badge {
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #38d9c0, #4f46e5);
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      color: #061018;
+      font-size: 16px;
+      flex-shrink: 0;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 17px;
+      line-height: 1.1;
+      letter-spacing: -0.01em;
+    }
+
+    .brand small {
+      display: block;
+      color: var(--muted);
+      font-size: 11.5px;
+      margin-top: 2px;
+    }
+
+    .theme-btn {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 5px 9px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .theme-btn:hover {
+      border-color: var(--accent);
+    }
+
+    .search-box {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .search-box input {
+      width: 100%;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 8px 10px;
+      border-radius: 6px;
+      font-size: 13px;
+      outline: none;
+    }
+    .search-box input:focus {
+      border-color: var(--accent);
+    }
+
+    .nav-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px 10px 24px;
+      list-style: none;
+      margin: 0;
+    }
+
+    .nav-list li {
+      margin: 2px 0;
+    }
+
+    .nav-link {
+      display: block;
+      padding: 7px 11px;
+      border-radius: 6px;
+      color: var(--muted);
+      font-size: 13.5px;
+      font-weight: 500;
+      transition: background 0.12s, color 0.12s;
+    }
+
+    .nav-link:hover {
+      background: var(--surface-alt);
+      color: var(--text);
+      text-decoration: none;
+    }
+
+    .nav-link.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    .nav-sub {
+      padding-left: 22px;
+      font-size: 12.5px;
+    }
+
+    .mobile-bar {
+      display: none;
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 16px;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    /* Main Content */
+    .main {
+      margin-left: var(--sidebar-w);
+      flex: 1;
+      padding: 36px clamp(20px, 5vw, 64px) 80px;
+      max-width: 1080px;
+    }
+
+    .hero {
+      background: linear-gradient(135deg, rgba(56, 217, 192, 0.1), rgba(124, 140, 255, 0.08));
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 28px 30px;
+      margin-bottom: 34px;
+      box-shadow: var(--shadow);
+    }
+
+    .hero h2 {
+      margin: 0 0 8px;
+      font-size: 28px;
+      line-height: 1.2;
+      border: none;
+      padding: 0;
+    }
+
+    .hero p {
+      margin: 0;
+      color: var(--muted);
+      max-width: 72ch;
+    }
+
+    .pill-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 16px;
+    }
+
+    .pill {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--accent);
+    }
+
+    section {
+      margin-bottom: 46px;
+      scroll-margin-top: 24px;
+    }
+
+    h2 {
+      font-size: 22px;
+      margin: 0 0 14px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+      letter-spacing: -0.01em;
+    }
+
+    h3 {
+      font-size: 16.5px;
+      margin: 22px 0 8px;
+      color: var(--text);
+    }
+
+    p {
+      margin: 0 0 12px;
+    }
+
+    ul, ol {
+      margin: 0 0 14px;
+      padding-left: 22px;
+    }
+
+    li {
+      margin-bottom: 5px;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 16px;
+      margin: 14px 0 18px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px 18px;
+    }
+
+    .card h4 {
+      margin: 0 0 8px;
+      font-size: 14.5px;
+      color: var(--accent);
+    }
+
+    .callout {
+      border-left: 3px solid var(--accent);
+      background: var(--accent-soft);
+      padding: 12px 16px;
+      border-radius: 0 8px 8px 0;
+      margin: 16px 0;
+      font-size: 14px;
+    }
+
+    .callout.warn {
+      border-left-color: var(--amber);
+      background: rgba(245, 185, 66, 0.1);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 14px 0 20px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+      font-size: 14px;
+    }
+
+    th, td {
+      text-align: left;
+      padding: 10px 13px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+
+    th {
+      background: var(--surface-alt);
+      font-weight: 600;
+      font-size: 13px;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    tr:last-child td {
+      border-bottom: none;
+    }
+
+    tr:hover td {
+      background: rgba(128, 160, 190, 0.04);
+    }
+
+    /* Screenshot figures with graceful placeholder when image isn't created yet */
+    figure.screenshot {
+      margin: 18px 0 24px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      box-shadow: var(--shadow);
+    }
+
+    figure.screenshot img {
+      display: block;
+      width: 100%;
+      height: auto;
+      background: var(--code-bg);
+    }
+
+    figure.screenshot .placeholder-box {
+      display: none;
+      padding: 36px 24px;
+      text-align: center;
+      background: repeating-linear-gradient(
+        -45deg,
+        var(--surface),
+        var(--surface) 14px,
+        var(--surface-alt) 14px,
+        var(--surface-alt) 28px
+      );
+      border-bottom: 1px solid var(--border);
+    }
+
+    figure.screenshot.missing img {
+      display: none;
+    }
+    figure.screenshot.missing .placeholder-box {
+      display: block;
+    }
+
+    .placeholder-box .ph-path {
+      display: inline-block;
+      font-family: "Cascadia Code", Consolas, monospace;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 6px;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      color: var(--accent);
+      margin-bottom: 8px;
+    }
+
+    .placeholder-box p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    figure.screenshot figcaption {
+      padding: 10px 15px;
+      font-size: 13px;
+      color: var(--muted);
+      background: var(--surface-alt);
+      border-top: 1px solid var(--border);
+    }
+
+    .search-status {
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-bottom: 8px;
+    }
+
+    @media (max-width: 900px) {
+      .sidebar {
+        transform: translateX(-100%);
+        transition: transform 0.2s ease;
+      }
+      .sidebar.open {
+        transform: translateX(0);
+      }
+      .mobile-bar {
+        display: flex;
+      }
+      .main {
+        margin-left: 0;
+        padding: 22px 16px 60px;
+      }
+    }
+  </style>
+</head>
+<body>
+
+<div class="mobile-bar">
+  <strong>Rabit v1.0 User Guide</strong>
+  <button class="theme-btn" type="button" id="menuToggle">Sections</button>
+</div>
+
+<div class="layout">
+  <aside class="sidebar" id="sidebar">
+    <div class="brand">
+      <div class="brand-title">
+        <div class="brand-badge">R</div>
+        <div>
+          <h1>Rabit User Guide</h1>
+          <small>v1.0 &middot; Tablature &amp; MIDI</small>
+        </div>
+      </div>
+      <button class="theme-btn" type="button" id="themeToggle" title="Toggle Light/Dark Mode">Theme</button>
+    </div>
+
+    <div class="search-box">
+      <input type="search" id="guideSearch" placeholder="Filter shortcuts &amp; features..." aria-label="Filter guide" />
+    </div>
+
+    <ul class="nav-list" id="navList">
+      <li><a class="nav-link active" href="#getting-started">1. Getting Started</a></li>
+      <li><a class="nav-link" href="#workspace-tabs">2. Workspace &amp; Multi-Tab UI</a></li>
+      <li><a class="nav-link nav-sub" href="#single-instance">Single-Instance Opening</a></li>
+      <li><a class="nav-link" href="#editing-tabs">3. Writing &amp; Editing Tabs</a></li>
+      <li><a class="nav-link nav-sub" href="#selections-shifting">Selections &amp; Shifting</a></li>
+      <li><a class="nav-link nav-sub" href="#chord-scale-helper">Chord &amp; Scale Helper</a></li>
+      <li><a class="nav-link" href="#bars-atr">4. Bars, Repeats &amp; ATRs</a></li>
+      <li><a class="nav-link nav-sub" href="#atr-guide">Alternate-Time Regions</a></li>
+      <li><a class="nav-link" href="#effects-automation">5. Effects &amp; Automation</a></li>
+      <li><a class="nav-link nav-sub" href="#string-effects">String Effects</a></li>
+      <li><a class="nav-link nav-sub" href="#track-effects">Unified Track Effects</a></li>
+      <li><a class="nav-link nav-sub" href="#fade-slide">Fade/Slide &amp; Clear Submenu</a></li>
+      <li><a class="nav-link" href="#tracks-tunings">6. Tracks, Tunings &amp; Drums</a></li>
+      <li><a class="nav-link" href="#playback">7. Playback, Metronome &amp; MIDI Output</a></li>
+      <li><a class="nav-link" href="#options-files">8. Options, Themes &amp; Files</a></li>
+      <li><a class="nav-link" href="#shortcuts-reference">9. Complete Shortcut Reference</a></li>
+    </ul>
+  </aside>
+
+  <main class="main">
+    <div class="hero">
+      <h2>Rabit — Complete User Manual</h2>
+      <p>
+        Rabit is a native macOS (Apple Silicon) guitar tablature editor and MIDI playback studio designed for full
+        <strong>TabIt (<code>.tbt</code>)</strong> compatibility, streamlined keyboard-driven entry,
+        multi-document tabs, and built-in General MIDI playback or low-latency streaming to any CoreMIDI destination.
+      </p>
+      <div class="pill-row">
+        <span class="pill">TabIt .tbt Read/Write</span>
+        <span class="pill">Multi-Tab Workspace</span>
+        <span class="pill">Fade/Slide Controller Curves</span>
+        <span class="pill">Alternate-Time Regions</span>
+        <span class="pill">Built-in Apple DLS Synth</span>
+        <span class="pill">Shareable JSON Themes</span>
+      </div>
+    </div>
+
+    <!-- SECTION 1 -->
+    <section id="getting-started">
+      <h2>1. Getting Started</h2>
+      <p>
+        Rabit opens directly into an editable 6-string guitar song ready for notes, bar changes, and immediate MIDI playback.
+        Because it speaks native TabIt binary formats (<code>0x68</code> through <code>0x72</code>, both legacy uncompressed and modern gzip-compressed <code>.tbt</code> files), you can open existing TabIt songs without conversion and save back cleanly.
+      </p>
+
+      <div class="grid-2">
+        <div class="card">
+          <h4>Community Tabs &amp; Sample Songs</h4>
+          <p>
+            Tens of thousands of user-transcribed <code>.tbt</code> tabs are available at
+            <a href="https://tabarea.net/" target="_blank" rel="noopener">tabarea.net</a>.
+            Any sample <code>.tbt</code> files bundled in <code>assets\tbt\</code> at compile time also appear in
+            <strong>File &rarr; Options &rarr; Songs</strong> so you can open and explore real songs in one click.
+          </p>
+        </div>
+        <div class="card">
+          <h4>Native Mac Window &amp; Menu Bar</h4>
+          <p>
+            Rabit uses a unified, Logic Pro&ndash;style window: the traffic-light buttons sit in a slim title strip above the
+            control bar, and every command lives in the macOS menu bar (<strong>Rabit, File, Edit, Song, Track, Transport, View, Window, Help</strong>)
+            with standard &#8984; key equivalents. Full screen, window tiling, Hide (&#8984;H) and Minimize (&#8984;M) all behave as in any Mac app.
+          </p>
+        </div>
+      </div>
+
+      <figure class="screenshot" data-img="screenshots/main-workspace.png">
+        <img src="../screenshots/main-workspace.png" alt="Rabit main editor workspace showing integrated title/menu bar, toolbar, track headers with emojis, tablature grid, and status bar" />
+        <div class="placeholder-box">
+          <span class="ph-path">screenshots/main-workspace.png</span>
+          <p>Screenshot placeholder: Full Rabit window with toolbar, track headers, guide bar, tablature canvas, and status bar.</p>
+        </div>
+        <figcaption>Figure 1 — The Rabit workspace: integrated menu bar, studio icon toolbar, track headers, guide bar, and tablature canvas.</figcaption>
+      </figure>
+    </section>
+
+    <!-- SECTION 2 -->
+    <section id="workspace-tabs">
+      <h2>2. Workspace, Toolbar &amp; Multi-Tab UI</h2>
+
+      <h3>Studio Toolbar &amp; Status Bar</h3>
+      <p>Directly below the menu bar sits a single-row icon toolbar covering everyday song and transport actions:</p>
+      <table>
+        <thead>
+          <tr><th>Control</th><th>Purpose</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><strong>New / Open / Save</strong></td><td>Create a blank song (<kbd>&#8984;</kbd>+<kbd>N</kbd>), open a <code>.tbt</code> file (<kbd>&#8984;</kbd>+<kbd>O</kbd>), or save (<kbd>&#8984;</kbd>+<kbd>S</kbd>).</td></tr>
+          <tr><td><strong>Title &amp; Comments</strong></td><td>Edit song Title, Artist, Album, Transcribed By, and multiline Comments.</td></tr>
+          <tr><td><strong>Cut / Copy / Paste / Undo / Redo</strong></td><td>Standard clipboard and history actions; buttons dim automatically when nothing is available.</td></tr>
+          <tr><td><strong>Play / Play All / Stop</strong></td><td>Start playback on the active track (<kbd>F5</kbd>), all tracks (<kbd>F6</kbd>), or stop (<kbd>F8</kbd>).</td></tr>
+          <tr><td><strong>Preview While Editing (Ear)</strong></td><td>Choose whether typing notes triggers live audio preview: <em>Off</em>, <em>Current Track</em>, or <em>All Tracks</em>.</td></tr>
+          <tr><td><strong>BPM Button</strong></td><td>Shows the initial song tempo and opens the Tempo &amp; Tap Tempo window.</td></tr>
+          <tr><td><strong>Metronome / Rewind / Play Repeats</strong></td><td>Toggle audible playback clicks, cursor rewind on stop, and whether repeats are played (lit) or ignored (unlit).</td></tr>
+        </tbody>
+      </table>
+      <p>
+        At the bottom of the window, the <strong>Status Bar</strong> displays the active Track &amp; Bar numbers, a clickable
+        <code>MM:SS / MM:SS</code> Time at Cursor &amp; Song Duration readout (reflecting repeat playback mode), a live
+        <strong>Note Readout</strong> box (showing fret/pitch or GM percussion name at the cursor), active playback bar/BPM, recent action notices, and zoom buttons (<code>60%</code>–<code>220%</code>).
+      </p>
+
+      <h3>Multi-Tab Document Bar</h3>
+      <p>
+        When a single clean, untouched <em>Untitled</em> tab is open, opening a <code>.tbt</code> file or clicking a bundled sample song loads directly into that window. Opening another song smoothly reveals a second-row tab bar below the toolbar:
+      </p>
+      <ul>
+        <li><strong>Track Emoji &amp; Dirty Indicator:</strong> Each tab displays its first track's instrument emoji and filename (or song title), appending <code>*</code> when unsaved edits exist. Long tab titles fade cleanly at the right edge instead of clipping abruptly.</li>
+        <li><strong>Reordering &amp; Overflow:</strong> Drag any tab horizontally to reorder your open set. When many tabs are open, left/right <code>&lt;</code> <code>&gt;</code> scroll arrows appear automatically, and mouse-wheel scrolling over the tab strip scrolls sideways.</li>
+        <li><strong>Closing &amp; Keyboard Cycling:</strong> Click a tab's <code>&times;</code> button, middle-click anywhere on the tab, press <kbd>&#8984;</kbd>+<kbd>W</kbd>, or right-click for <strong>Close</strong> / <strong>Close Other Tabs</strong>. Cycle tabs with <kbd>&#8963;</kbd>+<kbd>Tab</kbd> and <kbd>&#8984;</kbd>+<kbd>&#8679;</kbd>+<kbd>Tab</kbd>.</li>
+        <li><strong>Save All &amp; Safe Exit Prompts:</strong> When multiple tabs are open, <strong>File &rarr; Save All...</strong> saves every modified tab cleanly. Closing a modified tab or quitting Rabit with unsaved tabs walks through each dirty document so work is never lost accidentally.</li>
+      </ul>
+
+      <figure class="screenshot" data-img="screenshots/multi-tab-bar.png">
+        <img src="../screenshots/multi-tab-bar.png" alt="Multi-tab strip displaying multiple open songs with instrument emojis, active tab accent, and unsaved indicators" />
+        <div class="placeholder-box">
+          <span class="ph-path">screenshots/multi-tab-bar.png</span>
+          <p>Screenshot placeholder: Multi-tab bar open with multiple songs, instrument emojis, and context menu.</p>
+        </div>
+        <figcaption>Figure 2 — Multiple open songs in the Rabit tab bar with instrument badges and independent per-tab scroll positions.</figcaption>
+      </figure>
+
+      <h3 id="single-instance">Opening Songs from Finder</h3>
+      <p>
+        Rabit registers itself as the editor for <code>.tbt</code> files. Double-clicking a song in Finder, dropping it on the Dock icon, or using <strong>Open With &rarr; Rabit</strong>
+        opens it in the running Rabit window as a new tab (macOS keeps a single instance of the app).
+        If that exact file path is already open in a tab, Rabit switches straight to it and highlights the tab briefly instead of loading a duplicate copy.
+      </p>
+    </section>
+
+    <!-- SECTION 3 -->
+    <section id="editing-tabs">
+      <h2>3. Writing &amp; Editing Tablature</h2>
+
+      <h3>Fret &amp; Drum Entry</h3>
+      <ul>
+        <li><strong>Numeric Entry (<kbd>0</kbd>–<kbd>9</kbd>):</strong> Type any digit on a staff line to place a fret. Typing a second digit on the same cell automatically combines into a two-digit number up to the track's <strong>Highest Fret</strong> (<code>24</code> by default for guitars, or up to <code>87</code> for GM drum keys on percussion tracks).</li>
+        <li><strong>Muted &amp; Stopped Notes:</strong> Press <kbd>x</kbd> to place a percussive muted string (<code>x</code>), or <kbd>*</kbd> to cut ringing notes cleanly without playing a note.</li>
+        <li><strong>Text Rows:</strong> Arrow up above the top string (or click the top text lane) to type chord names and section labels; arrow below the bottom string to add lyrics or performance notes.</li>
+        <li><strong>Clearing Notes:</strong> Press <kbd>Backspace</kbd> to clear the current note/effect, or press <kbd>Spacebar</kbd> to clear the note, text, track effects, or cleanly aligned ATR slice at the cursor/selection.</li>
+      </ul>
+
+      <h3 id="selections-shifting">Selections, Shifting &amp; Bar Operations</h3>
+      <ul>
+        <li><strong>Range Selection:</strong> Click and drag across spaces on the grid, or hold <kbd>&#8679;</kbd> with <kbd>&larr;</kbd> <kbd>&rarr;</kbd> <kbd>PgUp</kbd> <kbd>PgDn</kbd>. Press <kbd>&#8679;</kbd>+<kbd>PgDn</kbd> (or choose <strong>Edit &rarr; Select All Tracks</strong>) to expand a single-track selection across every track in the song.</li>
+        <li><strong>Preserved Right-Click Selections:</strong> Right-clicking anywhere inside an active selection keeps your selection intact so you can run <strong>Fade/Slide Effect...</strong> or <strong>Clear...</strong> immediately.</li>
+        <li><strong>Inserting &amp; Deleting Spaces:</strong> Press <kbd>Insert</kbd> or <kbd>Delete</kbd> to shift notes right or left on the active track; hold <kbd>&#8984;</kbd> (<kbd>&#8984;</kbd>+<kbd>Ins</kbd> / <kbd>&#8984;</kbd>+<kbd>Del</kbd>) to shift across all tracks simultaneously.</li>
+        <li><strong>Cross-Track Smart Copy &amp; Paste (<kbd>&#8984;</kbd>+<kbd>C</kbd>/<kbd>X</kbd>/<kbd>V</kbd>):</strong> Copying notes and pasting onto a track with matching strings and tuning pastes directly. When pasting onto a track with a different string count, tuning, or transposition, Rabit prompts you to either <em>Attempt to map notes to new track</em> (re-fingering notes to preserve sounding MIDI pitch, warning if fret limits are exceeded or dense chords drop lowest notes) or perform a <em>Raw paste (TabIt behavior)</em>.</li>
+        <li><strong>Shifting Bar Lines:</strong> Press <kbd>&#8679;</kbd>+<kbd>Insert</kbd> / <kbd>&#8679;</kbd>+<kbd>Delete</kbd> (or <kbd>Alt</kbd>+<kbd>&rarr;</kbd> / <kbd>Alt</kbd>+<kbd>&larr;</kbd>) to move bar boundaries without moving notes.</li>
+        <li><strong>Pitch-Preserving String Move:</strong> Press <kbd>&#8984;</kbd>+<kbd>&uarr;</kbd> or <kbd>&#8984;</kbd>+<kbd>&darr;</kbd> to move a fretted note onto the adjacent string while automatically recalculating the fret number so the sounding MIDI pitch stays identical.</li>
+        <li><strong>Bar Duplication:</strong> Press <kbd>&#8984;</kbd>+<kbd>D</kbd> to insert a duplicate of the current bar right after it, or <kbd>&#8984;</kbd>+<kbd>&#8679;</kbd>+<kbd>D</kbd> to overwrite the next bar with a copy of the current bar.</li>
+      </ul>
+
+      <h3 id="chord-scale-helper">Chord &amp; Scale Helper</h3>
+      <p>
+        Open <strong>Edit &rarr; Insert Chord / Scale Helper...</strong> to insert movable chord shapes (<em>Major</em>, <em>Minor</em>, <em>Power (5)</em>, <em>Major 7</em>, <em>Minor 7</em>, <em>Dominant 7</em>, <em>Sus2</em>, <em>Sus4</em>, <em>Add9</em>) or stepped scale runs (<em>Major</em>, <em>Natural Minor</em>, <em>Minor/Major Pentatonic</em>, <em>Blues</em>, <em>Dorian</em>, <em>Mixolydian</em>, <em>Harmonic Minor</em>) starting from your cursor position and chosen root fret.
+      </p>
+    </section>
+
+    <!-- SECTION 4 -->
+    <section id="bars-atr">
+      <h2>4. Bars, Repeats &amp; Alternate-Time Regions</h2>
+
+      <h3>Bars, Staff Breaks &amp; Repeats</h3>
+      <ul>
+        <li><strong>Bar Lines (<kbd>|</kbd>):</strong> Toggles a standard bar divider at the cursor's plain-time position.</li>
+        <li><strong>Double Bar / Staff Break (<kbd>&#8984;</kbd>+<kbd>B</kbd>):</strong> Toggles a double bar line / staff break marker.</li>
+        <li><strong>Repeats (<kbd>[</kbd> and <kbd>]</kbd>):</strong> Place an Open Repeat at the start of a section with <kbd>[</kbd>, and set a Close Repeat jump-back count (<code>1</code>–<code>99</code>, where <code>1</code> jumps back once to play the section twice) with <kbd>]</kbd>.</li>
+        <li><strong>Add Bars &amp; Recreate Bar Lines:</strong> Use the <strong>Song</strong> menu to append/insert uniform bars or strip and rebuild regular bar spacing across the song.</li>
+        <li><strong>Time at Cursor (<kbd>&#8984;</kbd>+<kbd>I</kbd>):</strong> Displays exact song timestamp at the cursor and total song duration in <code>MM:SS.cc</code>, reflecting whether repeats are enabled or ignored (plus a side-by-side comparison).</li>
+      </ul>
+
+      <h3 id="atr-guide">Alternate-Time Regions (ATRs)</h3>
+      <p>
+        An <strong>Alternate-Time Region</strong> lets a single track fit <strong>X notes into Y underlying normal spaces</strong>—for example, fitting 3 triplet notes across 2 eighth-note spaces (<code>3:2</code>), 5 quintuplet notes into 1 space (<code>5:1</code>), or doubling density to 32nd notes (<code>2:1</code>).
+      </p>
+      <ul>
+        <li><strong>Track-Specific Display:</strong> Each track can hold its own independent ATRs. Selecting a track updates the shaded region and subdivision notches in the top <strong>Guide Bar</strong> to reflect that track's rhythm grid.</li>
+        <li><strong>Creating an ATR:</strong> Select at least 1 space on the desired track and open <strong>Song &rarr; Create Alternate-Time Region...</strong>. Choose a preset (<em>Half / 32nd-note 2:1</em> or <em>Triplet 3:2</em>) or a <em>Custom X:Y</em> ratio. The selected plain-space count must divide cleanly by <code>Y</code> (for instance, a <code>3:2</code> triplet requires an even number of selected spaces—selecting an odd count is cleanly refused).</li>
+        <li><strong>Shifting &amp; Partial Deletion:</strong> Inserting or deleting spaces outside an ATR shifts the entire ATR along with its notes. Attempting to insert/delete <em>inside</em> an ATR is blocked with an error to protect timing integrity. However, if you select an ATR slice whose boundaries align cleanly to whole underlying normal spaces, pressing <kbd>Spacebar</kbd> (or choosing <strong>Song &rarr; Remove Alternate-Time Region</strong>) reverts just that aligned portion back to normal spaces while leaving surrounding ATR spaces intact. Misaligned selections are ignored silently on <kbd>Spacebar</kbd>.</li>
+      </ul>
+
+      <figure class="screenshot" data-img="screenshots/alternate-time-region.png">
+        <img src="../screenshots/alternate-time-region.png" alt="Track showing Alternate-Time Regions with shaded guide bar ticks alongside a second track in standard time" />
+        <div class="placeholder-box">
+          <span class="ph-path">screenshots/alternate-time-region.png</span>
+          <p>Screenshot placeholder: Track with 5:1 and 3:2 ATRs showing shaded guide bar notches vs a normal-time track.</p>
+        </div>
+        <figcaption>Figure 3 — Alternate-Time Regions render dedicated subdivision ticks and shading in the top guide bar for the active track.</figcaption>
+      </figure>
+    </section>
+
+    <!-- SECTION 5 -->
+    <section id="effects-automation">
+      <h2>5. String Effects, Track Effects &amp; Fade/Slide Automation</h2>
+
+      <h3 id="string-effects">String Effects</h3>
+      <p>Place the cursor on a fretted note and press a string-effect key to attach or toggle its articulation symbol and MIDI playback behavior:</p>
+      <table>
+        <thead>
+          <tr><th>Key</th><th>Symbol / Label</th><th>Playback Behavior</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><kbd>(</kbd></td><td>Soft Note</td><td>Plays note at ~85% velocity</td></tr>
+          <tr><td><kbd>h</kbd></td><td>Hammer On</td><td>Legato hammer articulation</td></tr>
+          <tr><td><kbd>p</kbd></td><td>Pull Off</td><td>Legato pull-off articulation</td></tr>
+          <tr><td><kbd>b</kbd></td><td>Bend</td><td>Pitch-bent note</td></tr>
+          <tr><td><kbd>^</kbd></td><td>Bend Up</td><td>Upward pitch bend inflection</td></tr>
+          <tr><td><kbd>r</kbd></td><td>Release Bend</td><td>Returns pitch bend to center</td></tr>
+          <tr><td><kbd>/</kbd></td><td>Slide Up</td><td>Ascending slide transition</td></tr>
+          <tr><td><kbd>\</kbd></td><td>Slide Down</td><td>Descending slide transition</td></tr>
+          <tr><td><kbd>~</kbd></td><td>Vibrato</td><td>Pitch modulation vibrato</td></tr>
+          <tr><td><kbd>&lt;</kbd></td><td>Harmonic</td><td>Natural/artificial harmonic timbre</td></tr>
+          <tr><td><kbd>{</kbd></td><td>Tremolo</td><td>Rapid re-picked tremolo</td></tr>
+          <tr><td><kbd>s</kbd></td><td>Slap</td><td>Percussive slap accent</td></tr>
+          <tr><td><kbd>t</kbd></td><td>Tap</td><td>Two-handed fret tap</td></tr>
+          <tr><td><kbd>w</kbd></td><td>Whammy Bar Bend</td><td>Deep tremolo-arm dive/bend</td></tr>
+        </tbody>
+      </table>
+
+      <h3 id="track-effects">Unified Track Effects (<kbd>F</kbd> / <kbd>&#8679;</kbd>+<kbd>F</kbd>)</h3>
+      <p>
+        Press <kbd>F</kbd> (or <kbd>&#8679;</kbd>+<kbd>F</kbd> to pre-tick the last effect you applied) to open the single-window <strong>Create / Edit Track Effects</strong> dialog for the current space.
+        Unlike string effects, Track Effects live in the space's bottom <strong>FX</strong> lane (with descriptive hover tooltips showing icons and exact values) and change track-wide MIDI state from that space forward:
+      </p>
+      <ul>
+        <li><strong>Tempo:</strong> Override song BPM mid-song (with built-in <strong>Tap Tempo</strong>).</li>
+        <li><strong>Instrument:</strong> Switch MIDI patch (or GM Drum Kit on Channel 10), toggle <strong>Let Notes Ring</strong>, and optionally send a <strong>Bank Select (CC0)</strong> value.</li>
+        <li><strong>Volume:</strong> Set track channel volume (<code>0</code>–<code>127</code>).</li>
+        <li><strong>Stroke Down (<code>D</code>) / Stroke Up (<code>U</code>):</strong> Mutually exclusive visual pick-stroke cues displayed on the tablature lane (visual cues only; zero MIDI output).</li>
+        <li><strong>MIDI Controllers:</strong> Adjust <strong>Pitch Bend</strong> (<code>-2400</code> to <code>+2400</code> cents), <strong>Modulation</strong>, <strong>Pan</strong>, <strong>Reverb</strong>, and <strong>Chorus</strong> (<code>0</code>–<code>127</code>).</li>
+      </ul>
+      <p>Press <kbd>&#8984;</kbd>+<kbd>&#9003;</kbd> at any time to clear all Track Effects at the cursor or across your selection.</p>
+
+      <figure class="screenshot" data-img="screenshots/track-effects.png">
+        <img src="../screenshots/track-effects.png" alt="Unified single-window Track Effects dialog with Tempo, Instrument, Volume, Stroke Up/Down, and MIDI controller sliders" />
+        <div class="placeholder-box">
+          <span class="ph-path">screenshots/track-effects.png</span>
+          <p>Screenshot placeholder: Single-window Track Effects dialog showing General &amp; MIDI Controller controls together.</p>
+        </div>
+        <figcaption>Figure 4 — The unified Track Effects window combines general track settings, pick-stroke cues, and MIDI controllers in one view.</figcaption>
+      </figure>
+
+      <h3 id="fade-slide">Fade/Slide Effect &amp; Selective Clear Menu</h3>
+      <p>
+        Select <strong>3 or more spaces</strong> on a track and right-click inside the selection (or open <strong>Edit &rarr; Fade/Slide Effect...</strong>) to automate continuous parameter sweeps across time:
+      </p>
+      <ul>
+        <li><strong>Controllers:</strong> Select any combination of <em>Volume</em>, <em>Pan</em>, <em>Modulation</em>, <em>Reverb</em>, and <em>Chorus</em> (range <code>0</code>–<code>127</code>), or choose <em>Pitch Bend</em> exclusively (range <code>-2400</code>–<code>+2400</code>).</li>
+        <li><strong>From &rarr; To &amp; Shape:</strong> Pick start and end values and choose a curve shape: <strong>Linear</strong> (even steps), <strong>Accel</strong> (slow start, steep finish), or <strong>Decel</strong> (fast start, smooth tail).</li>
+        <li><strong>Increase Resolution (2x–10x):</strong> When no ATR exists in the selection, you can subdivide the region up to <code>10x</code> automatically so long sweeps sound silky smooth instead of stepped.</li>
+        <li><strong>Additive Merging:</strong> Only spaces where the calculated controller value changes are written, and existing effects of other types on those spaces are preserved so you can layer multiple sweeps (for example, swelling Volume first and panning left-to-right afterward).</li>
+      </ul>
+      <p>
+        Also in the right-click selection menu, the <strong>Clear...</strong> submenu lets you erase only a specific Track Effect category (<em>Volume</em>, <em>Pan</em>, <em>Modulation</em>, <em>Reverb</em>, <em>Chorus</em>, <em>Pitch Bend</em>, <em>Tempo</em>, <em>Instrument</em>, or <em>Strokes U/D</em>), <em>All Track Effects</em>, or <em>Spaces &amp; Notes</em>.
+      </p>
+
+      <figure class="screenshot" data-img="screenshots/fade-slide-effect.png">
+        <img src="../screenshots/fade-slide-effect.png" alt="Fade/Slide Effect dialog showing Fade controller checkboxes, From/To inputs, Resolution Multiplier slider, and Linear/Accel/Decel shape options" />
+        <div class="placeholder-box">
+          <span class="ph-path">screenshots/fade-slide-effect.png</span>
+          <p>Screenshot placeholder: Fade/Slide Effect window with Fade checkboxes, From/To values, Resolution slider, and Shape selector.</p>
+        </div>
+        <figcaption>Figure 5 — Fade/Slide Effect generates smooth automated CC or Pitch Bend sweeps across any 3+ space selection.</figcaption>
+      </figure>
+    </section>
+
+    <!-- SECTION 6 -->
+    <section id="tracks-tunings">
+      <h2>6. Tracks, Tunings &amp; Channel 10 Percussion</h2>
+      <p>
+        Every track banner displays its instrument emoji, name, and four sticky quick-toggle icons — <strong>Mute</strong> (immediately stops all ringing notes on that track), <strong>Solo</strong>, <strong>Hide/Show Text Lines</strong> (enabled when top/bottom text lines exist), and <strong>Collapse/Expand</strong> (smoothly collapses the track down to its banner) — and opens Track Properties (<kbd>&#8984;</kbd>+<kbd>A</kbd>) or Track Effects on right-click.
+      </p>
+      <div class="grid-2">
+        <div class="card">
+          <h4>Track Properties (<kbd>&#8984;</kbd>+<kbd>A</kbd>)</h4>
+          <ul>
+            <li><strong>Main Tab:</strong> Track name/title, Instrument type (<em>Guitar 6/7</em>, <em>Bass 4/5</em>, <em>Banjo 5</em>, <em>Drums 6</em>), MIDI Channel (<code>Auto</code> or forced <code>1</code>–<code>16</code>), MIDI Program / Ch 10 Drum Kit picker with emojis, Bank (CC0), Highest Fret, and Let Notes Ring.</li>
+            <li><strong>Tuning Tab:</strong> Choose built-in or user tuning presets, edit individual string offsets, or click <strong>Save Tuning...</strong> / <strong>Set as Default</strong> to store custom presets under <code>%APPDATA%\rabit\tuning\</code>.</li>
+            <li><strong>Playback Tab:</strong> Set initial Volume, Pan, Modulation, Reverb, Chorus, Pitch Bend, and Channel Mode (<em>Force Bank</em>, etc.).</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h4>MIDI Channel 10 Percussion</h4>
+          <p>
+            When a track is assigned to <strong>Channel 10</strong> (either automatically as a <em>Drums 6</em> track or forced to channel 10), both the Track Properties dialog and the Track Effects instrument dropdown switch automatically from General MIDI instruments to <strong>GM Drum Kit bank names</strong> (e.g., <em>Standard Kit</em>, <em>Room Kit</em>, <em>Power Kit</em>, <em>Electronic Kit</em>, <em>TR-808</em>, <em>Jazz</em>, <em>Brush</em>, <em>Orchestra</em>, <em>SFX</em>).
+          </p>
+        </div>
+      </div>
+
+      <figure class="screenshot" data-img="screenshots/track-properties.png">
+        <img src="../screenshots/track-properties.png" alt="Track Properties window showing emoji instrument dropdown and Channel 10 drum kit support" />
+        <div class="placeholder-box">
+          <span class="ph-path">screenshots/track-properties.png</span>
+          <p>Screenshot placeholder: Track Properties modal showing Main, Tuning, and Playback tabs with instrument emojis.</p>
+        </div>
+        <figcaption>Figure 6 — Track Properties handles GM Instruments, Channel 10 Drum Kits, custom tunings, and initial MIDI controllers.</figcaption>
+      </figure>
+    </section>
+
+    <!-- SECTION 7 -->
+    <section id="playback">
+      <h2>7. MIDI Playback, Metronome &amp; MIDI Output</h2>
+
+      <h3>Playback Modes &amp; Cursor Behavior</h3>
+      <ul>
+        <li>On a Mac keyboard use the <strong>Transport</strong> menu shortcuts: <kbd>&#8679;</kbd>+<kbd>&#8984;</kbd>+<kbd>&#8617;</kbd> plays the current track, <kbd>&#8984;</kbd>+<kbd>&#8617;</kbd> plays all tracks and <kbd>&#8984;</kbd>+<kbd>.</kbd> stops (<kbd>F5</kbd>/<kbd>F6</kbd>/<kbd>F8</kbd> also work with <kbd>fn</kbd>).</li>
+        <li><kbd>F5</kbd> plays only the currently active track from the cursor position; <kbd>F6</kbd> plays all non-muted (or soloed) tracks together; <kbd>F8</kbd> stops playback.</li>
+        <li><strong>Click Guide Bar &amp; Vertical Scroll While Playing:</strong> While playing, click anywhere along the top bar-number Guide Bar to seek directly to that bar, and use the mouse wheel to scroll vertically across tracks while the playhead auto-follows horizontally. When playback stops, mouse-wheel scrolling returns to your normal General Options setting.</li>
+        <li>Toggle <strong>Rewind cursor when stopping playback</strong> if you want <kbd>F8</kbd> (or reaching the end of a song) to return to where you pressed Play rather than leaving the cursor at the stopped bar.</li>
+        <li>The toolbar <strong>Repeat</strong> button lights up when Rabit is <em>Playing repeats</em> and unlights when <em>Ignoring repeats</em> (auditioning linearly once without looping).</li>
+      </ul>
+
+      <h3>Metronome Behavior</h3>
+      <ul>
+        <li>The toolbar metronome icon strictly turns playback clicks <strong>On</strong> or <strong>Off</strong> without changing your saved volume or drum sound.</li>
+        <li>Under <strong>Options &rarr; Playback</strong>, adjust <strong>Metronome Volume</strong> (<code>96</code> by default), choose any GM Drum Key (<code>37 - Side Stick</code> by default), and enable <strong>Accent first beat of bar</strong> to play beat 1 of every bar 25% louder using that same chosen sound.</li>
+        <li>Metronome notes always play cleanly on MIDI Channel 10 even if the song has no drum track or a drum track uses a <code>V 0</code> volume effect.</li>
+      </ul>
+
+      <h3>Built-in Synth &amp; CoreMIDI Output</h3>
+      <p>
+        By default Rabit plays through the <strong>Apple DLS Synth</strong>, the General MIDI software instrument built into macOS, so songs play out of the box with no extra drivers.
+        To use another sound source, choose any CoreMIDI destination under <strong>Settings &rarr; Playback &rarr; MIDI Output Device</strong>: a hardware MIDI interface, a software instrument that exposes a virtual MIDI input,
+        or the <strong>IAC Driver</strong> (enable it in <em>Audio MIDI Setup &rarr; MIDI Studio</em>) to route into Logic Pro or another DAW.
+        If the chosen device is disconnected when playback starts, Rabit offers to switch back to the built-in synth and start playing immediately.
+      </p>
+    </section>
+
+    <!-- SECTION 8 -->
+    <section id="options-files">
+      <h2>8. Options, Themes, Bundled Songs &amp; Files</h2>
+
+      <table>
+        <thead>
+          <tr><th>Options Tab</th><th>Highlights</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>General</strong></td>
+            <td>Quick <strong>Help</strong> button (opens the in-app Keyboard Shortcuts &amp; Effects Guide), scrolling rules (bar-at-a-time vs smooth, vertical vs horizontal mouse wheel), fret transparency, tuning gutter visibility, playback cursor &amp; note highlight toggles, and <code>.tbt</code> debug dumping.</td>
+          </tr>
+          <tr>
+            <td><strong>Colors &amp; Themes</strong></td>
+            <td>Customize all 14 canvas &amp; UI chrome colors with interactive pickers plus <strong>Copy</strong> and <strong>Paste</strong> buttons (accepts <code>#RRGGBB</code>, <code>#RGB</code>, <code>0xRRGGBB</code>, or <code>r, g, b</code> text from your clipboard). Tune Normal/Small font sizes and Horizontal Space Padding, then Save/Save As/Delete custom themes.</td>
+          </tr>
+          <tr>
+            <td><strong>Playback</strong></td>
+            <td>MIDI output selection (built-in Apple DLS Synth or any CoreMIDI destination), <em>Connect / Test</em> &amp; <em>Refresh Devices</em>, <em>Enable bank selection</em>, and full Metronome configuration.</td>
+          </tr>
+          <tr>
+            <td><strong>MIDI Import</strong></td>
+            <td>Tune new-song tuning strategy (<em>Standard</em>, <em>Smart</em>, or <em>Always Free-Form</em> 7-string range fit), automatic non-ringing track detection, muted string (<code>x</code>) hit detection, and duration-matching stop (<code>*</code>) placement with optional close-note suppression (1–3 spaces).</td>
+          </tr>
+          <tr>
+            <td><strong>Songs</strong></td>
+            <td>Direct link to <a href="https://tabarea.net/" target="_blank" rel="noopener">tabarea.net</a> plus a clickable list of any <code>.tbt</code> songs bundled from <code>assets/tbt/</code> at compile time.</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <figure class="screenshot" data-img="screenshots/options-themes-songs.png">
+        <img src="../screenshots/options-themes-songs.png" alt="Rabit Options dialog showing Colors and Themes editor with Copy/Paste buttons and About panel" />
+        <div class="placeholder-box">
+          <span class="ph-path">screenshots/options-themes-songs.png</span>
+          <p>Screenshot placeholder: Two-pane Options &amp; About dialog (General/Colors/Playback/Songs tabs + About Rabit).</p>
+        </div>
+        <figcaption>Figure 7 — Options &amp; About lets you customize themes, MIDI outputs, metronome behavior, and bundled sample songs.</figcaption>
+      </figure>
+
+      <h3>Importing &amp; Exporting Files</h3>
+      <ul>
+        <li><strong>Import MIDI... &rarr; As a new song...:</strong> Converts a Standard MIDI (<code>.mid</code> / <code>.midi</code>) file directly into a new blank song using your <strong>Options &rarr; MIDI Import</strong> preferences (including 7-string drum tracks for percussion, Free-Form 7-string tuning for wide-range/non-guitar tracks, and non-ringing detection), tempo/time-signature bar lines, and optional conversion notices if fret limits or polyphony required adjustment.</li>
+        <li><strong>Import MIDI... &rarr; To current song...:</strong> Opens a dual-pane track mapper listing each active MIDI track (including split channels for Type 0 files). Map each checked stream to <code>(Nothing)</code>, a compatible existing track (either replacing from the start or inserting at the current cursor), or <strong>New Track...</strong> (opening Track Properties to pick instrument, tuning, and playback settings within Rabit's 16-track limit). Drum tracks can only map to Drum tracks, and each existing track can hold at most one MIDI stream at a time. Toggle <strong>FX</strong> per track to import MIDI tempo, instrument, controller, and pitch-bend changes.</li>
+        <li><strong>Export Standard MIDI (<code>.mid</code>):</strong> Export all tracks or just the current track (defaulting to the song's filename), with checkboxes for muted string events, Bank Select (CC0), and <strong>Include repeats</strong>.</li>
+        <li><strong>Export ASCII Text (<code>.txt</code>):</strong> Live-preview ASCII tablature with configurable line width (<code>40</code>–<code>140</code>), bar-line wrapping, one-click clipboard copy, and <code>.txt</code> file saving.</li>
+        <li><strong>Configuration Directory (<code>~/Library/Application Support/Rabit/</code>):</strong>
+          <ul>
+            <li><code>options.json</code> — Global preferences and recent files (set <code>"debug": true</code> to write detailed <code>.tbt</code> parse/save reports to <code>~/Library/Application Support/Rabit/debug/</code>).</li>
+            <li><code>themes/*.json</code> — Portable theme files you can drop in or share directly.</li>
+            <li><code>tuning/*.json</code> — Saved custom tuning presets and defaults per instrument type.</li>
+          </ul>
+        </li>
+      </ul>
+    </section>
+
+    <!-- SECTION 9 -->
+    <section id="shortcuts-reference">
+      <h2>9. Complete Keyboard &amp; Mouse Shortcut Reference</h2>
+      <p class="search-status" id="searchStatus">Showing all shortcuts &amp; controls. Use the filter box in the sidebar to search by key or action.</p>
+
+      <table id="shortcutTable">
+        <thead>
+          <tr><th>Shortcut / Input</th><th>Category</th><th>Action</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><kbd>0</kbd> – <kbd>9</kbd></td><td>Entry</td><td>Enter fret number or GM drum key (two digits combine up to Track Highest Note)</td></tr>
+          <tr><td><kbd>x</kbd> / <kbd>*</kbd></td><td>Entry</td><td>Enter Muted String (<code>x</code>) or Stop Ring (<code>*</code>)</td></tr>
+          <tr><td><kbd>Space</kbd></td><td>Entry</td><td>Clear note, text, track effects, or cleanly aligned ATR slice at cursor/selection</td></tr>
+          <tr><td><kbd>Backspace</kbd></td><td>Entry</td><td>Clear note or string effect at cursor</td></tr>
+          <tr><td><kbd>&larr;</kbd> <kbd>&rarr;</kbd> <kbd>&uarr;</kbd> <kbd>&darr;</kbd></td><td>Navigation</td><td>Move cursor left/right by space or up/down across strings and text rows</td></tr>
+          <tr><td><kbd>PgUp</kbd> / <kbd>PgDn</kbd></td><td>Navigation</td><td>Jump backward/forward by one bar (hold <kbd>&#8679;</kbd> to extend selection)</td></tr>
+          <tr><td><kbd>Home</kbd> / <kbd>End</kbd></td><td>Navigation</td><td>Jump to start or end of active track</td></tr>
+          <tr><td><kbd>&#8984;</kbd>+<kbd>G</kbd></td><td>Navigation</td><td>Open Go to Bar dialog</td></tr>
+          <tr><td>Drag / <kbd>&#8679;</kbd>+Arrows</td><td>Selection</td><td>Create or adjust space selection range</td></tr>
+          <tr><td><kbd>&#8679;</kbd>+<kbd>PgDn</kbd></td><td>Selection</td><td>Expand active selection to All Tracks</td></tr>
+          <tr><td><kbd>&#8984;</kbd>+<kbd>C</kbd> / <kbd>X</kbd> / <kbd>V</kbd></td><td>Clipboard</td><td>Copy / Cut / Paste selected spaces and track effects</td></tr>
+          <tr><td><kbd>&#8984;</kbd>+<kbd>Z</kbd> / <kbd>&#8679;</kbd>+<kbd>&#8984;</kbd>+<kbd>Z</kbd></td><td>History</td><td>Undo / Redo</td></tr>
+          <tr><td><kbd>Ins</kbd> / <kbd>Del</kbd></td><td>Structure</td><td>Shift notes right / left on current track (<kbd>&#8984;</kbd> shifts All Tracks)</td></tr>
+          <tr><td><kbd>&#8679;</kbd>+<kbd>Ins</kbd> / <kbd>Del</kbd></td><td>Structure</td><td>Shift bar lines right / left across song (also <kbd>Alt</kbd>+<kbd>&rarr;</kbd>/<kbd>&larr;</kbd>)</td></tr>
+          <tr><td><kbd>&#8984;</kbd>+<kbd>&uarr;</kbd> / <kbd>&darr;</kbd></td><td>Structure</td><td>Move fretted note vertically to adjacent string while keeping pitch</td></tr>
+          <tr><td><kbd>&#8984;</kbd>+<kbd>D</kbd></td><td>Structure</td><td>Duplicate current bar immediately after itself</td></tr>
+          <tr><td><kbd>&#8984;</kbd>+<kbd>&#8679;</kbd>+<kbd>D</kbd></td><td>Structure</td><td>Copy current bar contents into next bar</td></tr>
+          <tr><td><kbd>|</kbd></td><td>Bars &amp; Repeats</td><td>Toggle Bar Line at cursor</td></tr>
+          <tr><td><kbd>&#8984;</kbd>+<kbd>B</kbd></td><td>Bars &amp; Repeats</td><td>Toggle Double Bar / Staff Break</td></tr>
+          <tr><td><kbd>[</kbd> / <kbd>]</kbd></td><td>Bars &amp; Repeats</td><td>Toggle Open Repeat / Set Close Repeat jump-back count (<code>1</code>–<code>99</code>)</td></tr>
+          <tr><td><kbd>&#8984;</kbd>+<kbd>I</kbd></td><td>Bars &amp; Repeats</td><td>Open Time at Cursor &amp; Song Duration window</td></tr>
+          <tr><td><kbd>(</kbd> <kbd>h</kbd> <kbd>p</kbd> <kbd>b</kbd> <kbd>^</kbd> <kbd>r</kbd> <kbd>/</kbd> <kbd>\</kbd> <kbd>~</kbd> <kbd>&lt;</kbd> <kbd>{</kbd> <kbd>s</kbd> <kbd>t</kbd> <kbd>w</kbd></td><td>String FX</td><td>Toggle Soft, Hammer, Pull-Off, Bend, Bend Up, Release, Slide Up/Down, Vibrato, Harmonic, Tremolo, Slap, Tap, or Whammy</td></tr>
+          <tr><td><kbd>F</kbd> / <kbd>&#8679;</kbd>+<kbd>F</kbd></td><td>Track FX</td><td>Open Track Effects at cursor (<kbd>&#8679;</kbd>+<kbd>F</kbd> pre-selects last effect)</td></tr>
+          <tr><td><kbd>&#8984;</kbd>+<kbd>&#9003;</kbd></td><td>Track FX</td><td>Clear Track Effects at cursor or across selection</td></tr>
+          <tr><td>Right-Click Selection</td><td>Track FX</td><td>Open Fade/Slide Effect... automation or selective Clear... submenu</td></tr>
+          <tr><td><kbd>&#8984;</kbd>+<kbd>A</kbd></td><td>Tracks</td><td>Open Track Properties for active track</td></tr>
+          <tr><td><kbd>F5</kbd> / <kbd>F6</kbd> / <kbd>F8</kbd></td><td>Playback</td><td>Play Current Track / Play All Tracks / Stop Playback (click Guide Bar while playing to seek)</td></tr>
+          <tr><td><kbd>&#8984;</kbd>+<kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd></td><td>View</td><td>Zoom In (+5%) / Zoom Out (-5%) / Reset Zoom to 100% (or <kbd>&#8984;</kbd>+scroll or pinch)</td></tr>
+          <tr><td><kbd>&#8984;</kbd>+<kbd>N</kbd> / <kbd>O</kbd> / <kbd>S</kbd></td><td>File</td><td>New Song / Open .tbt / Save .tbt (<kbd>&#8984;</kbd>+<kbd>&#8679;</kbd>+<kbd>S</kbd> Save As)</td></tr>
+          <tr><td><kbd>&#8963;</kbd>+<kbd>Tab</kbd> / <kbd>&#8984;</kbd>+<kbd>W</kbd></td><td>Tabs</td><td>Cycle open song tabs / Close current tab (middle-click tab also closes)</td></tr>
+        </tbody>
+      </table>
+    </section>
+  </main>
+</div>
+
+<script>
+  (function () {
+    const root = document.documentElement;
+    const themeToggle = document.getElementById('themeToggle');
+    const menuToggle = document.getElementById('menuToggle');
+    const sidebar = document.getElementById('sidebar');
+    const searchInput = document.getElementById('guideSearch');
+    const table = document.getElementById('shortcutTable');
+    const status = document.getElementById('searchStatus');
+    const navLinks = Array.from(document.querySelectorAll('.nav-link'));
+    const sections = Array.from(document.querySelectorAll('main section, main [id]'));
+
+    // Light/dark theme toggle
+    themeToggle.addEventListener('click', function () {
+      const next = root.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
+      root.setAttribute('data-theme', next);
+    });
+
+    // Mobile sidebar toggle
+    menuToggle.addEventListener('click', function () {
+      sidebar.classList.toggle('open');
+    });
+    navLinks.forEach(function (link) {
+      link.addEventListener('click', function () {
+        sidebar.classList.remove('open');
+      });
+    });
+
+    // Graceful placeholder boxes if screenshots don't exist yet
+    document.querySelectorAll('figure.screenshot img').forEach(function (img) {
+      img.addEventListener('error', function () {
+        img.closest('figure.screenshot').classList.add('missing');
+      });
+      if (img.complete && img.naturalWidth === 0) {
+        img.closest('figure.screenshot').classList.add('missing');
+      }
+    });
+
+    // Live shortcut & section filter
+    const rows = Array.from(table.querySelectorAll('tbody tr'));
+    searchInput.addEventListener('input', function () {
+      const q = searchInput.value.trim().toLowerCase();
+      let shown = 0;
+      rows.forEach(function (row) {
+        const match = !q || row.textContent.toLowerCase().includes(q);
+        row.style.display = match ? '' : 'none';
+        if (match) shown++;
+      });
+      if (!q) {
+        status.textContent = 'Showing all shortcuts & controls. Use the filter box in the sidebar to search by key or action.';
+      } else {
+        status.textContent = 'Showing ' + shown + ' of ' + rows.length + ' matching shortcuts.';
+        if (shown > 0) {
+          document.getElementById('shortcuts-reference').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+      }
+    });
+
+    // Highlight active section in sidebar while scrolling
+    if ('IntersectionObserver' in window) {
+      const linkMap = new Map();
+      navLinks.forEach(function (a) {
+        linkMap.set(a.getAttribute('href').slice(1), a);
+      });
+      const observer = new IntersectionObserver(function (entries) {
+        entries.forEach(function (entry) {
+          if (entry.isIntersecting && linkMap.has(entry.target.id)) {
+            navLinks.forEach(function (a) { a.classList.remove('active'); });
+            linkMap.get(entry.target.id).classList.add('active');
+          }
+        });
+      }, { rootMargin: '-15% 0px -70% 0px' });
+      sections.forEach(function (el) {
+        if (linkMap.has(el.id)) observer.observe(el);
+      });
+    }
+  })();
+</script>
+</body>
+</html>

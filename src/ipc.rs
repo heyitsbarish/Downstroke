@@ -6,6 +6,8 @@ pub struct IpcPrimaryHandle {
     ctx_slot: Arc<Mutex<Option<egui::Context>>>,
     #[cfg(target_os = "windows")]
     _mutex_handle: isize,
+    #[cfg(target_os = "macos")]
+    tx: mpsc::Sender<IpcCommand>,
 }
 
 impl IpcPrimaryHandle {
@@ -13,6 +15,10 @@ impl IpcPrimaryHandle {
         if let Ok(mut guard) = self.ctx_slot.lock() {
             *guard = Some(ctx);
         }
+        // AppKit installs its own default Apple Event handlers while finishing launch;
+        // re-register ours now that the app is running so later Finder opens reach us.
+        #[cfg(target_os = "macos")]
+        crate::macos::install_open_documents_handler(self.tx.clone(), Arc::clone(&self.ctx_slot));
     }
 }
 
@@ -47,7 +53,18 @@ pub fn startup_or_forward(cli_paths: &[PathBuf]) -> InstanceStartup {
     {
         windows_impl::startup_or_forward(cli_paths)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        // LaunchServices keeps one instance per app bundle and delivers documents as
+        // Apple Events, so there is nothing to forward. Register the handler before the
+        // event loop starts so a document that launched the app is not missed.
+        let _ = cli_paths;
+        let (tx, rx) = mpsc::channel();
+        let ctx_slot: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
+        crate::macos::install_open_documents_handler(tx.clone(), Arc::clone(&ctx_slot));
+        InstanceStartup::Primary(IpcPrimaryHandle { rx, ctx_slot, tx })
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = cli_paths;
         let (_tx, rx) = mpsc::channel();
@@ -316,7 +333,11 @@ pub fn read_clipboard_text_os() -> Option<String> {
     {
         windows_clip::read_text()
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::read_clipboard_text()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         None
     }

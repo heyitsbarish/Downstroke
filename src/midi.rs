@@ -4,9 +4,13 @@ use crate::model::{
     STOPPED_STRING,
 };
 use crate::theme::AppOptions;
+#[cfg(target_os = "macos")]
+use crate::apple_synth::AppleSynth;
 use midir::{MidiOutput, MidiOutputConnection};
 use std::collections::BTreeMap;
+#[cfg(not(target_os = "macos"))]
 use std::fs::{File, OpenOptions};
+#[cfg(not(target_os = "macos"))]
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -14,12 +18,21 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const TICKS_PER_SPACE: f64 = 48.0;
+#[cfg(not(target_os = "macos"))]
 pub const RSYNTH_PIPE_PORT_NAME: &str = "rSynth (Direct Link)";
+#[cfg(not(target_os = "macos"))]
 pub const RSYNTH_PIPE_PATH: &str = r"\\.\pipe\rsynth-midi";
+
+/// macOS: Apple's built-in General MIDI synth, used when no CoreMIDI destination is chosen.
+#[cfg(target_os = "macos")]
+pub const BUILTIN_SYNTH_PORT_NAME: &str = "Apple DLS Synth";
 
 enum ActiveOutput {
     Midir(MidiOutputConnection),
+    #[cfg(not(target_os = "macos"))]
     Pipe(File),
+    #[cfg(target_os = "macos")]
+    Builtin(AppleSynth),
 }
 
 #[cfg(target_os = "windows")]
@@ -32,6 +45,7 @@ fn wait_rsynth_pipe_ready(timeout_ms: u32) -> bool {
     unsafe { WaitNamedPipeW(wide.as_ptr(), timeout_ms) != 0 }
 }
 
+#[cfg(not(target_os = "macos"))]
 pub fn probe_rsynth_pipe() -> bool {
     #[cfg(target_os = "windows")]
     {
@@ -174,6 +188,12 @@ impl MidiEngine {
 
     pub fn list_outputs() -> Vec<MidiPortInfo> {
         let mut list = Vec::new();
+        #[cfg(target_os = "macos")]
+        list.push(MidiPortInfo {
+            index: 0,
+            name: BUILTIN_SYNTH_PORT_NAME.to_string(),
+        });
+        #[cfg(not(target_os = "macos"))]
         if probe_rsynth_pipe() {
             list.push(MidiPortInfo {
                 index: 0,
@@ -205,7 +225,32 @@ impl MidiEngine {
     pub fn open_port(&mut self, preferred_name: &str) -> Result<String, String> {
         self.stop();
 
+        // macOS: an empty choice (or the built-in name) means Apple's DLS synth.
+        #[cfg(target_os = "macos")]
+        if preferred_name.is_empty() || preferred_name == BUILTIN_SYNTH_PORT_NAME {
+            let already = self
+                .conn
+                .lock()
+                .map(|g| matches!(g.as_ref(), Some(ActiveOutput::Builtin(_))))
+                .unwrap_or(false);
+            if !already {
+                if let Ok(mut guard) = self.conn.lock() {
+                    if let Some(ActiveOutput::Midir(conn)) = guard.take() {
+                        conn.close();
+                    }
+                }
+                let synth = AppleSynth::new()
+                    .map_err(|e| format!("Could not start {BUILTIN_SYNTH_PORT_NAME}: {e}"))?;
+                if let Ok(mut guard) = self.conn.lock() {
+                    *guard = Some(ActiveOutput::Builtin(synth));
+                }
+            }
+            self.selected_port_name = BUILTIN_SYNTH_PORT_NAME.to_string();
+            return Ok(BUILTIN_SYNTH_PORT_NAME.to_string());
+        }
+
         // Keep an already-open rSynth Direct Link pipe handle only if rSynth is still active
+        #[cfg(not(target_os = "macos"))]
         if preferred_name == RSYNTH_PIPE_PORT_NAME {
             let already_pipe = self
                 .conn
@@ -231,6 +276,7 @@ impl MidiEngine {
         }
         self.selected_port_name.clear();
 
+        #[cfg(not(target_os = "macos"))]
         if preferred_name == RSYNTH_PIPE_PORT_NAME {
             if !probe_rsynth_pipe() {
                 return Err(format!(
@@ -274,6 +320,17 @@ impl MidiEngine {
         let ports = midi_out.ports();
         if ports.is_empty() {
             return Err("No MIDI output devices were found on this system.".to_string());
+        }
+
+        // macOS: a chosen CoreMIDI destination that is gone is an error (the caller
+        // offers to switch back to the built-in synth) rather than a silent fallback.
+        #[cfg(target_os = "macos")]
+        if !ports.iter().any(|p| {
+            midi_out.port_name(p).is_ok_and(|name| {
+                name == preferred_name || name.to_lowercase().contains(&preferred_name.to_lowercase())
+            })
+        }) {
+            return Err(format!("MIDI output '{preferred_name}' is not connected."));
         }
 
         let chosen = if !preferred_name.is_empty() {
@@ -335,11 +392,15 @@ impl MidiEngine {
             return;
         }
         if let Ok(mut guard) = conn_arc.lock() {
+            #[cfg_attr(target_os = "macos", allow(unused_mut))]
             let mut drop_pipe = false;
             match guard.as_mut() {
                 Some(ActiveOutput::Midir(conn)) => {
                     let _ = conn.send(msg);
                 }
+                #[cfg(target_os = "macos")]
+                Some(ActiveOutput::Builtin(synth)) => synth.send(msg),
+                #[cfg(not(target_os = "macos"))]
                 Some(ActiveOutput::Pipe(file)) => {
                     let mut pkt = [0u8; 64];
                     pkt[0] = msg.len() as u8;

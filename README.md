@@ -117,6 +117,12 @@ User configuration and shareable presets live in `%APPDATA%\rabit\`:
 
 ---
 
+## macOS (Apple Silicon)
+
+A native macOS build is also available from this repository — see [`macos/README.md`](macos/README.md). Windows builds are unaffected.
+
+---
+
 ## Credits & Acknowledgements
 
 - Built for [TabIt](https://www.tabit.net/) (`.tbt`) interoperability — community tabs available at [tabarea.net](https://tabarea.net/).

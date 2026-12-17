@@ -1,9 +1,17 @@
 pub mod canvas;
 pub mod dialogs;
+#[cfg(target_os = "macos")]
+pub mod mac_menu;
+#[cfg(target_os = "macos")]
+pub mod widgets;
 
 use crate::editor::{EditorState, FadeShape, MidiExistingPlacement, PastePrep, PlayWhileEditingMode};
 use crate::ipc::{bring_app_to_foreground, IpcCommand, IpcPrimaryHandle};
-use crate::midi::{MidiEngine, RSYNTH_PIPE_PORT_NAME};
+use crate::midi::MidiEngine;
+#[cfg(not(target_os = "macos"))]
+use crate::midi::RSYNTH_PIPE_PORT_NAME;
+#[cfg(target_os = "macos")]
+use crate::midi::BUILTIN_SYNTH_PORT_NAME;
 use crate::midi2tab::{
     convert_smf_to_song, inspect_smf_tracks, ConversionStatus, MidiImportSettings, MAX_RABIT_TRACKS,
 };
@@ -102,6 +110,8 @@ pub struct RabitApp {
     allow_close: bool,
     _ipc_handle: Option<IpcPrimaryHandle>,
     ipc_rx: Option<mpsc::Receiver<IpcCommand>>,
+    #[cfg(target_os = "macos")]
+    native_menu: Option<mac_menu::NativeMenu>,
 }
 
 impl RabitApp {
@@ -113,6 +123,8 @@ impl RabitApp {
         let mut fonts = egui::FontDefinitions::default();
         egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
         register_windows_emoji_fonts(&mut fonts);
+        #[cfg(target_os = "macos")]
+        register_mac_fonts(&mut fonts);
         cc.egui_ctx.set_fonts(fonts);
 
         let options = AppOptions::load();
@@ -147,6 +159,8 @@ impl RabitApp {
             logo_tex,
             _ipc_handle: ipc_handle,
             ipc_rx,
+            #[cfg(target_os = "macos")]
+            native_menu: Some(mac_menu::NativeMenu::install(&cc.egui_ctx)),
         };
 
         for p in cli_paths {
@@ -970,14 +984,31 @@ impl RabitApp {
                 self.playback_mode_all = None;
                 self.playback_start_pos = None;
                 self.was_playing = false;
-                if self.options.preferred_midi_port == RSYNTH_PIPE_PORT_NAME {
-                    self.dialog = ActiveDialog::RsynthNotDetected {
-                        current_track_only,
-                        start_plain,
-                        preserve_start_pos,
-                    };
-                } else {
-                    self.current_editor_mut().status_notice = Some(e);
+                #[cfg(not(target_os = "macos"))]
+                {
+                    if self.options.preferred_midi_port == RSYNTH_PIPE_PORT_NAME {
+                        self.dialog = ActiveDialog::RsynthNotDetected {
+                            current_track_only,
+                            start_plain,
+                            preserve_start_pos,
+                        };
+                    } else {
+                        self.current_editor_mut().status_notice = Some(e);
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    let preferred = self.options.preferred_midi_port.clone();
+                    if !preferred.is_empty() && preferred != BUILTIN_SYNTH_PORT_NAME {
+                        self.dialog = ActiveDialog::MidiOutputUnavailable {
+                            port_name: preferred,
+                            current_track_only,
+                            start_plain,
+                            preserve_start_pos,
+                        };
+                    } else {
+                        self.current_editor_mut().status_notice = Some(e);
+                    }
                 }
             }
         }
@@ -1173,6 +1204,12 @@ impl RabitApp {
                 return;
             }
             if ctx.input(|i| i.key_pressed(Key::Z)) {
+                // macOS: Shift+Cmd+Z is Redo.
+                #[cfg(target_os = "macos")]
+                if shift {
+                    self.current_editor_mut().redo();
+                    return;
+                }
                 self.current_editor_mut().undo();
                 return;
             }
@@ -1407,6 +1444,8 @@ impl RabitApp {
         }
     }
 
+    // macOS uses the native menu bar and mac_menu's strip instead.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     fn render_menus(&mut self, ui: &mut egui::Ui, ctx: &Context) {
         ui.menu_button("File", |ui| {
             if ui.button("New Song... (Ctrl+N)").clicked() {
@@ -2116,7 +2155,7 @@ impl RabitApp {
                     );
 
                     let close_mid = close_resp.middle_clicked();
-                    let close_clicked = close_resp.on_hover_text("Close tab (Ctrl+W)").clicked();
+                    let close_clicked = close_resp.on_hover_text(format!("Close tab ({})", sc("Ctrl+W"))).clicked();
                     if close_clicked || tab_resp.middle_clicked() || close_mid {
                         pending = TabBarAction::Close(idx);
                     } else if tab_resp.clicked() {
@@ -2186,6 +2225,9 @@ impl RabitApp {
 
 impl eframe::App for RabitApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        #[cfg(target_os = "macos")]
+        self.process_native_menu(ctx);
+
         if let Some(rx) = &self.ipc_rx {
             let mut incoming = Vec::new();
             while let Ok(cmd) = rx.try_recv() {
@@ -2262,6 +2304,7 @@ impl eframe::App for RabitApp {
         }
 
         let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        #[cfg(not(target_os = "macos"))]
         handle_borderless_window_resize(ctx, is_maximized);
 
         let doc_name = self.current_doc().display_name();
@@ -2275,813 +2318,1489 @@ impl eframe::App for RabitApp {
         let border_c = ThemeColors::c(colors.chrome_border);
         let accent_c = ThemeColors::c(colors.accent);
         let icon_fg = ThemeColors::contrast_fg(colors.chrome_surface);
+        #[cfg_attr(target_os = "macos", allow(unused_variables))]
         let title_fg = ThemeColors::contrast_fg(colors.chrome_bg);
         let title_muted = ThemeColors::contrast_fg_muted(colors.chrome_bg);
         let text_fg = ThemeColors::c(colors.chrome_text);
         let disabled_fg = Color32::from_rgba_unmultiplied(icon_fg.r(), icon_fg.g(), icon_fg.b(), 72);
 
-        // Custom Integrated Windows Title Bar + Menu Bar
-        let bar_h = 34.0_f32;
-        egui::TopBottomPanel::top("rabit_title_bar")
-            .exact_height(bar_h)
-            .frame(
-                egui::Frame::new()
-                    .fill(bg_chrome)
-                    .stroke(Stroke::new(1.0_f32, border_c))
-                    .inner_margin(egui::Margin::ZERO),
-            )
-            .show(ctx, |ui| {
-                let bar_rect = ui.max_rect();
+        // macOS: native traffic lights over a seamless, Logic-style unified title bar.
+        #[cfg(target_os = "macos")]
+        {
+            let mac_title = {
+                let doc = self.current_doc();
+                if doc.editor.dirty {
+                    format!("{} — Edited", doc.base_name())
+                } else {
+                    doc.base_name()
+                }
+            };
+            render_mac_title_bar(ctx, &mac_title, bg_chrome, title_muted);
+            self.render_window_menu_strip(ctx, bg_chrome, surface);
+        }
 
-                ui.allocate_ui_with_layout(
-                    Vec2::new(bar_rect.width(), bar_h),
-                    Layout::left_to_right(Align::Center),
-                    |ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        ui.add_space(10.0);
+        #[cfg(not(target_os = "macos"))]
+        {
+            // Custom Integrated Windows Title Bar + Menu Bar
+            let bar_h = 34.0_f32;
+            egui::TopBottomPanel::top("rabit_title_bar")
+                .exact_height(bar_h)
+                .frame(
+                    egui::Frame::new()
+                        .fill(bg_chrome)
+                        .stroke(Stroke::new(1.0_f32, border_c))
+                        .inner_margin(egui::Margin::ZERO),
+                )
+                .show(ctx, |ui| {
+                    let bar_rect = ui.max_rect();
 
-                        let brand_font = FontId::proportional(15.5);
-                        let brand_galley = ui.painter().layout_no_wrap(
-                            "Rabit".to_string(),
-                            brand_font,
-                            title_fg,
-                        );
-                        let logo_size = if self.logo_tex.is_some() { 20.0 } else { 0.0 };
-                        let logo_gap = if self.logo_tex.is_some() { 7.0 } else { 0.0 };
-                        let brand_w = logo_size + logo_gap + brand_galley.size().x + 14.0;
-                        let (brand_r, brand_resp) = ui
-                            .allocate_exact_size(Vec2::new(brand_w, bar_h), Sense::click_and_drag());
-                        if brand_resp.double_clicked() {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_maximized));
-                        } else if brand_resp.drag_started_by(egui::PointerButton::Primary) {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                        }
-
-                        let mut x_cur = brand_r.left();
-                        if let Some(tex) = &self.logo_tex {
-                            let img_rect = Rect::from_center_size(
-                                Pos2::new(x_cur + logo_size * 0.5, bar_rect.center().y),
-                                Vec2::splat(logo_size),
-                            );
-                            ui.painter().image(
-                                tex.id(),
-                                img_rect,
-                                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                                Color32::WHITE,
-                            );
-                            x_cur += logo_size + logo_gap;
-                        }
-                        let text_pos =
-                            Pos2::new(x_cur, bar_rect.center().y - brand_galley.size().y * 0.5);
-                        ui.painter()
-                            .galley(text_pos, brand_galley.clone(), title_fg);
-                        ui.painter().galley(
-                            Pos2::new(text_pos.x + 0.45, text_pos.y),
-                            brand_galley,
-                            title_fg,
-                        );
-
-                        let menu_scope = ui.scope(|ui| {
-                            ui.visuals_mut().button_frame = false;
-                            ui.style_mut().text_styles.insert(
-                                egui::TextStyle::Button,
-                                FontId::proportional(13.5),
-                            );
-                            ui.spacing_mut().button_padding = Vec2::new(11.0, 5.0);
-                            ui.spacing_mut().item_spacing.x = 10.0;
-                            self.render_menus(ui, ctx);
-                        });
-                        let menus_right_x = menu_scope.response.rect.right();
-
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(bar_rect.width(), bar_h),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.add_space(10.0);
 
-                            let (close_r, close_resp) =
-                                ui.allocate_exact_size(Vec2::new(40.0, bar_h), Sense::click());
-                            if close_resp.hovered() {
-                                ui.painter().rect_filled(
-                                    close_r,
-                                    CornerRadius::ZERO,
-                                    Color32::from_rgb(0xDC, 0x26, 0x26),
-                                );
-                            }
-                            ui.painter().text(
-                                close_r.center(),
-                                Align2::CENTER_CENTER,
-                                icon::X,
-                                FontId::proportional(13.0),
-                                if close_resp.hovered() { Color32::WHITE } else { title_fg },
-                            );
-                            if close_resp.on_hover_text("Close").clicked() {
-                                self.request_exit(ctx);
-                            }
-
-                            let (max_r, max_resp) =
-                                ui.allocate_exact_size(Vec2::new(38.0, bar_h), Sense::click());
-                            if max_resp.hovered() {
-                                ui.painter().rect_filled(max_r, CornerRadius::ZERO, surface);
-                            }
-                            ui.painter().text(
-                                max_r.center(),
-                                Align2::CENTER_CENTER,
-                                if is_maximized { icon::COPY } else { icon::SQUARE },
-                                FontId::proportional(12.5),
+                            let brand_font = FontId::proportional(15.5);
+                            let brand_galley = ui.painter().layout_no_wrap(
+                                "Rabit".to_string(),
+                                brand_font,
                                 title_fg,
                             );
-                            if max_resp
-                                .on_hover_text(if is_maximized { "Restore" } else { "Maximize" })
-                                .clicked()
-                            {
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(
-                                    !is_maximized,
-                                ));
-                            }
-
-                            let (min_r, min_resp) =
-                                ui.allocate_exact_size(Vec2::new(38.0, bar_h), Sense::click());
-                            if min_resp.hovered() {
-                                ui.painter().rect_filled(min_r, CornerRadius::ZERO, surface);
-                            }
-                            ui.painter().text(
-                                min_r.center(),
-                                Align2::CENTER_CENTER,
-                                icon::MINUS,
-                                FontId::proportional(13.0),
-                                title_fg,
-                            );
-                            if min_resp.on_hover_text("Minimize").clicked() {
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                            }
-
-                            let controls_left_x = ui.cursor().max.x;
-                            let drag_w = (controls_left_x - menus_right_x).max(0.0);
-                            let (drag_r, drag_resp) = ui.allocate_exact_size(
-                                Vec2::new(drag_w, bar_h),
-                                Sense::click_and_drag(),
-                            );
-                            if drag_resp.double_clicked() {
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(
-                                    !is_maximized,
-                                ));
-                            } else if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                            let logo_size = if self.logo_tex.is_some() { 20.0 } else { 0.0 };
+                            let logo_gap = if self.logo_tex.is_some() { 7.0 } else { 0.0 };
+                            let brand_w = logo_size + logo_gap + brand_galley.size().x + 14.0;
+                            let (brand_r, brand_resp) = ui
+                                .allocate_exact_size(Vec2::new(brand_w, bar_h), Sense::click_and_drag());
+                            if brand_resp.double_clicked() {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_maximized));
+                            } else if brand_resp.drag_started_by(egui::PointerButton::Primary) {
                                 ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                             }
 
-                            if drag_r.width() > 24.0 {
-                                let galley = ui.painter().layout_no_wrap(
-                                    doc_name.clone(),
-                                    FontId::proportional(12.5),
-                                    title_muted,
+                            let mut x_cur = brand_r.left();
+                            if let Some(tex) = &self.logo_tex {
+                                let img_rect = Rect::from_center_size(
+                                    Pos2::new(x_cur + logo_size * 0.5, bar_rect.center().y),
+                                    Vec2::splat(logo_size),
                                 );
-                                let ideal_x = bar_rect.center().x - galley.size().x * 0.5;
-                                let min_x = menus_right_x + 14.0;
-                                let max_right = controls_left_x - 10.0;
-                                let draw_x = ideal_x.max(min_x);
-                                let draw_y = bar_rect.center().y - galley.size().y * 0.5;
-                                if draw_x < max_right {
-                                    let clip = Rect::from_min_max(
-                                        Pos2::new(min_x - 2.0, bar_rect.top()),
-                                        Pos2::new(max_right, bar_rect.bottom()),
-                                    );
-                                    ui.painter().with_clip_rect(clip).galley(
-                                        Pos2::new(draw_x, draw_y),
-                                        galley,
-                                        title_muted,
+                                ui.painter().image(
+                                    tex.id(),
+                                    img_rect,
+                                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                    Color32::WHITE,
+                                );
+                                x_cur += logo_size + logo_gap;
+                            }
+                            let text_pos =
+                                Pos2::new(x_cur, bar_rect.center().y - brand_galley.size().y * 0.5);
+                            ui.painter()
+                                .galley(text_pos, brand_galley.clone(), title_fg);
+                            ui.painter().galley(
+                                Pos2::new(text_pos.x + 0.45, text_pos.y),
+                                brand_galley,
+                                title_fg,
+                            );
+
+                            let menu_scope = ui.scope(|ui| {
+                                ui.visuals_mut().button_frame = false;
+                                ui.style_mut().text_styles.insert(
+                                    egui::TextStyle::Button,
+                                    FontId::proportional(13.5),
+                                );
+                                ui.spacing_mut().button_padding = Vec2::new(11.0, 5.0);
+                                ui.spacing_mut().item_spacing.x = 10.0;
+                                self.render_menus(ui, ctx);
+                            });
+                            let menus_right_x = menu_scope.response.rect.right();
+
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 0.0;
+
+                                let (close_r, close_resp) =
+                                    ui.allocate_exact_size(Vec2::new(40.0, bar_h), Sense::click());
+                                if close_resp.hovered() {
+                                    ui.painter().rect_filled(
+                                        close_r,
+                                        CornerRadius::ZERO,
+                                        Color32::from_rgb(0xDC, 0x26, 0x26),
                                     );
                                 }
-                            }
-                        });
-                    },
-                );
-            });
+                                ui.painter().text(
+                                    close_r.center(),
+                                    Align2::CENTER_CENTER,
+                                    icon::X,
+                                    FontId::proportional(13.0),
+                                    if close_resp.hovered() { Color32::WHITE } else { title_fg },
+                                );
+                                if close_resp.on_hover_text("Close").clicked() {
+                                    self.request_exit(ctx);
+                                }
 
-        // Studio Toolbar (compact icon-only or labeled when enabled in General options)
-        let show_labels = self.options.display_toolbar_labels;
-        let btn_h = if show_labels { 38.0 } else { 24.0 };
-        let lbl_opt = |s: &'static str| show_labels.then_some(s);
-        let accent_fg = ThemeColors::contrast_fg(colors.accent);
-        egui::TopBottomPanel::top("rabit_toolbar")
-            .frame(
-                egui::Frame::new()
-                    .fill(bg_chrome)
-                    .stroke(Stroke::new(1.0_f32, border_c))
-                    .inner_margin(egui::Margin::symmetric(8, 4)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = if show_labels { 6.0 } else { 3.0 };
+                                let (max_r, max_resp) =
+                                    ui.allocate_exact_size(Vec2::new(38.0, bar_h), Sense::click());
+                                if max_resp.hovered() {
+                                    ui.painter().rect_filled(max_r, CornerRadius::ZERO, surface);
+                                }
+                                ui.painter().text(
+                                    max_r.center(),
+                                    Align2::CENTER_CENTER,
+                                    if is_maximized { icon::COPY } else { icon::SQUARE },
+                                    FontId::proportional(12.5),
+                                    title_fg,
+                                );
+                                if max_resp
+                                    .on_hover_text(if is_maximized { "Restore" } else { "Maximize" })
+                                    .clicked()
+                                {
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(
+                                        !is_maximized,
+                                    ));
+                                }
 
-                    if toolbar_icon_btn(
-                        ui,
-                        Vec2::new(26.0, btn_h),
-                        lbl_opt("New"),
-                        true,
-                        false,
-                        surface,
-                        accent_c,
-                        border_c,
-                        text_fg,
-                        "New Song (Ctrl+N)",
-                        |p, rect, _| {
-                            p.text(
-                                rect.center(),
-                                Align2::CENTER_CENTER,
-                                icon::FILE_PLUS,
-                                FontId::proportional(15.0),
-                                icon_fg,
-                            );
-                        },
-                    )
-                    .clicked()
-                    {
-                        self.dialog = ActiveDialog::NewSong {
-                            spaces_per_bar: 16,
-                            num_bars: 8,
-                            tempo: 120,
-                        };
-                    }
+                                let (min_r, min_resp) =
+                                    ui.allocate_exact_size(Vec2::new(38.0, bar_h), Sense::click());
+                                if min_resp.hovered() {
+                                    ui.painter().rect_filled(min_r, CornerRadius::ZERO, surface);
+                                }
+                                ui.painter().text(
+                                    min_r.center(),
+                                    Align2::CENTER_CENTER,
+                                    icon::MINUS,
+                                    FontId::proportional(13.0),
+                                    title_fg,
+                                );
+                                if min_resp.on_hover_text("Minimize").clicked() {
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                                }
 
-                    let open_tint = Color32::from_rgb(0xEB, 0xE6, 0xA9);
-                    if toolbar_icon_btn(
-                        ui,
-                        Vec2::new(26.0, btn_h),
-                        lbl_opt("Open"),
-                        true,
-                        false,
-                        surface,
-                        accent_c,
-                        border_c,
-                        text_fg,
-                        "Open .tbt (Ctrl+O)",
-                        |p, rect, _| {
-                            paint_duotone_icon(
-                                p,
-                                rect.center(),
-                                icon::FOLDER_OPEN,
-                                15.0,
-                                open_tint,
-                                true,
-                            );
-                        },
-                    )
-                    .clicked()
-                    {
-                        self.open_tbt_dialog();
-                    }
+                                let controls_left_x = ui.cursor().max.x;
+                                let drag_w = (controls_left_x - menus_right_x).max(0.0);
+                                let (drag_r, drag_resp) = ui.allocate_exact_size(
+                                    Vec2::new(drag_w, bar_h),
+                                    Sense::click_and_drag(),
+                                );
+                                if drag_resp.double_clicked() {
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(
+                                        !is_maximized,
+                                    ));
+                                } else if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                                }
 
-                    let save_tint = Color32::from_rgb(0x54, 0x54, 0xE9);
-                    if toolbar_icon_btn(
-                        ui,
-                        Vec2::new(26.0, btn_h),
-                        lbl_opt("Save"),
-                        true,
-                        false,
-                        surface,
-                        accent_c,
-                        border_c,
-                        text_fg,
-                        "Save .tbt (Ctrl+S)",
-                        |p, rect, _| {
-                            paint_duotone_icon(
-                                p,
-                                rect.center(),
-                                icon::FLOPPY_DISK,
-                                15.0,
-                                save_tint,
-                                false,
-                            );
-                        },
-                    )
-                    .clicked()
-                    {
-                        self.save_tbt(false);
-                    }
-
-                    ui.separator();
-
-                    if toolbar_icon_btn(
-                        ui,
-                        Vec2::new(26.0, btn_h),
-                        lbl_opt("Info"),
-                        true,
-                        false,
-                        surface,
-                        accent_c,
-                        border_c,
-                        text_fg,
-                        "Title & Comments...",
-                        |p, rect, _| {
-                            p.text(
-                                rect.center(),
-                                Align2::CENTER_CENTER,
-                                icon::NOTE_PENCIL,
-                                FontId::proportional(15.0),
-                                icon_fg,
-                            );
-                        },
-                    )
-                    .clicked()
-                    {
-                        self.dialog =
-                            ActiveDialog::TitleComments(self.current_editor().song.metadata.clone());
-                    }
-
-                    ui.separator();
-
-                    let can_copy = self.current_editor().has_copyable_content();
-                    if toolbar_icon_btn(
-                        ui,
-                        Vec2::new(26.0, btn_h),
-                        lbl_opt("Cut"),
-                        can_copy,
-                        false,
-                        surface,
-                        accent_c,
-                        border_c,
-                        if can_copy { text_fg } else { disabled_fg },
-                        "Cut (Ctrl+X)",
-                        |p, rect, en| {
-                            p.text(
-                                rect.center(),
-                                Align2::CENTER_CENTER,
-                                icon::SCISSORS,
-                                FontId::proportional(15.0),
-                                if en { icon_fg } else { disabled_fg },
-                            );
-                        },
-                    )
-                    .clicked()
-                    {
-                        self.current_editor_mut().copy(true);
-                    }
-
-                    if toolbar_icon_btn(
-                        ui,
-                        Vec2::new(26.0, btn_h),
-                        lbl_opt("Copy"),
-                        can_copy,
-                        false,
-                        surface,
-                        accent_c,
-                        border_c,
-                        if can_copy { text_fg } else { disabled_fg },
-                        "Copy (Ctrl+C)",
-                        |p, rect, en| {
-                            p.text(
-                                rect.center(),
-                                Align2::CENTER_CENTER,
-                                icon::COPY,
-                                FontId::proportional(15.0),
-                                if en { icon_fg } else { disabled_fg },
-                            );
-                        },
-                    )
-                    .clicked()
-                    {
-                        self.current_editor_mut().copy(false);
-                    }
-
-                    let can_paste = self.current_editor().has_valid_clipboard();
-                    if toolbar_icon_btn(
-                        ui,
-                        Vec2::new(26.0, btn_h),
-                        lbl_opt("Paste"),
-                        can_paste,
-                        false,
-                        surface,
-                        accent_c,
-                        border_c,
-                        if can_paste { text_fg } else { disabled_fg },
-                        "Paste (Ctrl+V)",
-                        |p, rect, en| {
-                            p.text(
-                                rect.center(),
-                                Align2::CENTER_CENTER,
-                                icon::CLIPBOARD,
-                                FontId::proportional(15.0),
-                                if en { icon_fg } else { disabled_fg },
-                            );
-                        },
-                    )
-                    .clicked()
-                    {
-                        self.trigger_paste();
-                    }
-
-                    let can_undo = !self.current_editor().undo_stack.is_empty();
-                    if toolbar_icon_btn(
-                        ui,
-                        Vec2::new(26.0, btn_h),
-                        lbl_opt("Undo"),
-                        can_undo,
-                        false,
-                        surface,
-                        accent_c,
-                        border_c,
-                        if can_undo { text_fg } else { disabled_fg },
-                        "Undo (Ctrl+Z)",
-                        |p, rect, en| {
-                            p.text(
-                                rect.center(),
-                                Align2::CENTER_CENTER,
-                                icon::ARROW_COUNTER_CLOCKWISE,
-                                FontId::proportional(15.0),
-                                if en { icon_fg } else { disabled_fg },
-                            );
-                        },
-                    )
-                    .clicked()
-                    {
-                        self.current_editor_mut().undo();
-                    }
-
-                    let can_redo = !self.current_editor().redo_stack.is_empty();
-                    if toolbar_icon_btn(
-                        ui,
-                        Vec2::new(26.0, btn_h),
-                        lbl_opt("Redo"),
-                        can_redo,
-                        false,
-                        surface,
-                        accent_c,
-                        border_c,
-                        if can_redo { text_fg } else { disabled_fg },
-                        "Redo (Ctrl+Y)",
-                        |p, rect, en| {
-                            p.text(
-                                rect.center(),
-                                Align2::CENTER_CENTER,
-                                icon::ARROW_CLOCKWISE,
-                                FontId::proportional(15.0),
-                                if en { icon_fg } else { disabled_fg },
-                            );
-                        },
-                    )
-                    .clicked()
-                    {
-                        self.current_editor_mut().redo();
-                    }
-
-                    ui.separator();
-
-                    let green_play = Color32::from_rgb(0x22, 0xC5, 0x5E);
-                    let green_active_bg = Color32::from_rgba_unmultiplied(0x22, 0xC5, 0x5E, 42);
-                    let active_is_playing =
-                        playback.is_playing && Some(self.current_doc().id) == self.playback_tab_id;
-                    let play_track_active =
-                        active_is_playing && self.playback_mode_all == Some(false);
-                    if toolbar_icon_btn(
-                        ui,
-                        Vec2::new(26.0, btn_h),
-                        lbl_opt("Play"),
-                        true,
-                        play_track_active,
-                        surface,
-                        green_active_bg,
-                        green_play,
-                        text_fg,
-                        "Play Current Track (F5)",
-                        |p, rect, _| {
-                            p.text(
-                                rect.center(),
-                                Align2::CENTER_CENTER,
-                                icon::PLAY,
-                                FontId::proportional(15.0),
-                                green_play,
-                            );
-                        },
-                    )
-                    .clicked()
-                    {
-                        self.start_play(true);
-                    }
-
-                    let play_all_active =
-                        active_is_playing && self.playback_mode_all == Some(true);
-                    if toolbar_icon_btn(
-                        ui,
-                        Vec2::new(32.0, btn_h),
-                        lbl_opt("Play All"),
-                        true,
-                        play_all_active,
-                        surface,
-                        green_active_bg,
-                        green_play,
-                        text_fg,
-                        "Play All Tracks (F6)",
-                        |p, rect, _| {
-                            let c = rect.center();
-                            p.text(
-                                Pos2::new(c.x - 4.0, c.y),
-                                Align2::CENTER_CENTER,
-                                icon::PLAY,
-                                FontId::proportional(13.5),
-                                green_play,
-                            );
-                            p.text(
-                                Pos2::new(c.x + 4.0, c.y),
-                                Align2::CENTER_CENTER,
-                                icon::PLAY,
-                                FontId::proportional(13.5),
-                                green_play,
-                            );
-                        },
-                    )
-                    .clicked()
-                    {
-                        self.start_play(false);
-                    }
-
-                    let red_stop = Color32::from_rgb(0xEF, 0x44, 0x44);
-                    if toolbar_icon_btn(
-                        ui,
-                        Vec2::new(26.0, btn_h),
-                        lbl_opt("Stop"),
-                        playback.is_playing,
-                        false,
-                        surface,
-                        accent_c,
-                        border_c,
-                        if playback.is_playing { text_fg } else { disabled_fg },
-                        "Stop Playback (F8)",
-                        |p, rect, en| {
-                            p.text(
-                                rect.center(),
-                                Align2::CENTER_CENTER,
-                                icon::STOP,
-                                FontId::proportional(15.0),
-                                if en { red_stop } else { disabled_fg },
-                            );
-                        },
-                    )
-                    .clicked()
-                    {
-                        self.stop_playback_now(true);
-                    }
-
-                    ui.separator();
-
-                    let preview_mode = self.current_editor().play_while_editing;
-                    let preview_on = !matches!(preview_mode, PlayWhileEditingMode::Off);
-                    let preview_tip = match preview_mode {
-                        PlayWhileEditingMode::Off => "Preview While Editing: Off (click to change)",
-                        PlayWhileEditingMode::CurrentTrack => {
-                            "Preview While Editing: Current Track (click to change)"
-                        }
-                        PlayWhileEditingMode::AllTracks => {
-                            "Preview While Editing: All Tracks (click to change)"
-                        }
-                    };
-                    let preview_resp = toolbar_icon_btn(
-                        ui,
-                        Vec2::new(26.0, btn_h),
-                        lbl_opt("Preview"),
-                        true,
-                        preview_on,
-                        surface,
-                        accent_c,
-                        accent_c,
-                        if preview_on { accent_fg } else { text_fg },
-                        preview_tip,
-                        |p, rect, _| {
-                            let g = if preview_on { icon::EAR } else { icon::EAR_SLASH };
-                            let col = if preview_on { accent_fg } else { icon_fg };
-                            p.text(
-                                rect.center(),
-                                Align2::CENTER_CENTER,
-                                g,
-                                FontId::proportional(15.0),
-                                col,
-                            );
+                                if drag_r.width() > 24.0 {
+                                    let galley = ui.painter().layout_no_wrap(
+                                        doc_name.clone(),
+                                        FontId::proportional(12.5),
+                                        title_muted,
+                                    );
+                                    let ideal_x = bar_rect.center().x - galley.size().x * 0.5;
+                                    let min_x = menus_right_x + 14.0;
+                                    let max_right = controls_left_x - 10.0;
+                                    let draw_x = ideal_x.max(min_x);
+                                    let draw_y = bar_rect.center().y - galley.size().y * 0.5;
+                                    if draw_x < max_right {
+                                        let clip = Rect::from_min_max(
+                                            Pos2::new(min_x - 2.0, bar_rect.top()),
+                                            Pos2::new(max_right, bar_rect.bottom()),
+                                        );
+                                        ui.painter().with_clip_rect(clip).galley(
+                                            Pos2::new(draw_x, draw_y),
+                                            galley,
+                                            title_muted,
+                                        );
+                                    }
+                                }
+                            });
                         },
                     );
-                    let preview_popup_id = ui.make_persistent_id("preview_mode_popup");
-                    if preview_resp.clicked() {
-                        ui.memory_mut(|mem| mem.toggle_popup(preview_popup_id));
-                    }
-                    egui::popup_below_widget(
-                        ui,
-                        preview_popup_id,
-                        &preview_resp,
-                        egui::PopupCloseBehavior::CloseOnClickOutside,
-                        |ui| {
-                            ui.set_min_width(145.0);
-                            let ed = self.current_editor_mut();
-                            if ui
-                                .selectable_label(
-                                    matches!(ed.play_while_editing, PlayWhileEditingMode::Off),
-                                    "Preview: Off",
-                                )
-                                .clicked()
-                            {
-                                ed.play_while_editing = PlayWhileEditingMode::Off;
-                                ui.memory_mut(|mem| mem.close_popup());
-                            }
-                            if ui
-                                .selectable_label(
-                                    matches!(
-                                        ed.play_while_editing,
-                                        PlayWhileEditingMode::CurrentTrack
-                                    ),
-                                    "Preview: Current Track",
-                                )
-                                .clicked()
-                            {
-                                ed.play_while_editing = PlayWhileEditingMode::CurrentTrack;
-                                ui.memory_mut(|mem| mem.close_popup());
-                            }
-                            if ui
-                                .selectable_label(
-                                    matches!(
-                                        ed.play_while_editing,
-                                        PlayWhileEditingMode::AllTracks
-                                    ),
-                                    "Preview: All Tracks",
-                                )
-                                .clicked()
-                            {
-                                ed.play_while_editing = PlayWhileEditingMode::AllTracks;
-                                ui.memory_mut(|mem| mem.close_popup());
-                            }
-                        },
-                    );
+                });
+        }
 
-                    ui.separator();
+        #[cfg(not(target_os = "macos"))]
+        {
+            // Studio Toolbar (compact icon-only or labeled when enabled in General options)
+            let show_labels = self.options.display_toolbar_labels;
+            let btn_h = if show_labels { 38.0 } else { 24.0 };
+            let lbl_opt = |s: &'static str| show_labels.then_some(s);
+            let accent_fg = ThemeColors::contrast_fg(colors.accent);
+            egui::TopBottomPanel::top("rabit_toolbar")
+                .frame(
+                    egui::Frame::new()
+                        .fill(bg_chrome)
+                        .stroke(Stroke::new(1.0_f32, border_c))
+                        .inner_margin(egui::Margin::symmetric(8, 4)),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = if show_labels { 6.0 } else { 3.0 };
 
-                    let cur_bpm = if active_is_playing {
-                        playback.current_bpm.clamp(30, 500)
-                    } else {
-                        let ed = self.current_editor();
-                        let exact_plain = ed
-                            .current_track()
-                            .map_or(0.0, |t| t.track_space_to_plain_exact(ed.cursor.space_idx));
-                        ed.song
-                            .tempo_at_cursor(exact_plain, ed.ignore_repeats_on_playback)
-                    };
-                    let init_bpm = self.current_editor().song.initial_tempo.clamp(30, 500);
-                    let disp_bpm = if self.toolbar_show_initial_tempo {
-                        init_bpm
-                    } else {
-                        cur_bpm
-                    };
-                    let tempo_tip = if self.toolbar_show_initial_tempo {
-                        format!(
-                            "Song Original Tempo: {init_bpm} BPM (Current: {cur_bpm} BPM)\nLeft-click: Tempo & Tap Tempo...\nRight-click: switch to current tempo"
-                        )
-                    } else {
-                        format!(
-                            "Current Tempo: {cur_bpm} BPM (Song Start: {init_bpm} BPM)\nLeft-click: Tempo & Tap Tempo...\nRight-click: switch to song original tempo"
-                        )
-                    };
-                    let tempo_resp = if show_labels {
-                        toolbar_icon_btn(
+                        if toolbar_icon_btn(
                             ui,
-                            Vec2::new(62.0, btn_h),
-                            Some("Tempo"),
+                            Vec2::new(26.0, btn_h),
+                            lbl_opt("New"),
                             true,
                             false,
                             surface,
                             accent_c,
                             border_c,
                             text_fg,
-                            &tempo_tip,
+                            "New Song (Ctrl+N)",
                             |p, rect, _| {
                                 p.text(
                                     rect.center(),
                                     Align2::CENTER_CENTER,
-                                    format!("{disp_bpm} BPM"),
-                                    FontId::proportional(11.5),
-                                    text_fg,
+                                    icon::FILE_PLUS,
+                                    FontId::proportional(15.0),
+                                    icon_fg,
                                 );
                             },
                         )
-                    } else {
-                        ui.add(
-                            egui::Button::new(
-                                egui::RichText::new(format!("{disp_bpm} BPM"))
-                                    .size(12.0)
-                                    .strong()
-                                    .color(text_fg),
-                            )
-                            .fill(surface)
-                            .min_size(Vec2::new(62.0, 24.0)),
+                        .clicked()
+                        {
+                            self.dialog = ActiveDialog::NewSong {
+                                spaces_per_bar: 16,
+                                num_bars: 8,
+                                tempo: 120,
+                            };
+                        }
+
+                        let open_tint = Color32::from_rgb(0xEB, 0xE6, 0xA9);
+                        if toolbar_icon_btn(
+                            ui,
+                            Vec2::new(26.0, btn_h),
+                            lbl_opt("Open"),
+                            true,
+                            false,
+                            surface,
+                            accent_c,
+                            border_c,
+                            text_fg,
+                            "Open .tbt (Ctrl+O)",
+                            |p, rect, _| {
+                                paint_duotone_icon(
+                                    p,
+                                    rect.center(),
+                                    icon::FOLDER_OPEN,
+                                    15.0,
+                                    open_tint,
+                                    true,
+                                );
+                            },
                         )
-                        .on_hover_text(&tempo_tip)
-                    };
-                    if tempo_resp.secondary_clicked() {
-                        self.toolbar_show_initial_tempo = !self.toolbar_show_initial_tempo;
-                    } else if tempo_resp.clicked() {
-                        let at_song_start = self.current_editor().cursor.space_idx == 0;
-                        self.dialog = ActiveDialog::Tempo {
-                            bpm: disp_bpm.clamp(30, 500),
-                            apply_initial: self.toolbar_show_initial_tempo || at_song_start,
-                            last_tap: None,
-                            tap_intervals: Vec::new(),
+                        .clicked()
+                        {
+                            self.open_tbt_dialog();
+                        }
+
+                        let save_tint = Color32::from_rgb(0x54, 0x54, 0xE9);
+                        if toolbar_icon_btn(
+                            ui,
+                            Vec2::new(26.0, btn_h),
+                            lbl_opt("Save"),
+                            true,
+                            false,
+                            surface,
+                            accent_c,
+                            border_c,
+                            text_fg,
+                            "Save .tbt (Ctrl+S)",
+                            |p, rect, _| {
+                                paint_duotone_icon(
+                                    p,
+                                    rect.center(),
+                                    icon::FLOPPY_DISK,
+                                    15.0,
+                                    save_tint,
+                                    false,
+                                );
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.save_tbt(false);
+                        }
+
+                        ui.separator();
+
+                        if toolbar_icon_btn(
+                            ui,
+                            Vec2::new(26.0, btn_h),
+                            lbl_opt("Info"),
+                            true,
+                            false,
+                            surface,
+                            accent_c,
+                            border_c,
+                            text_fg,
+                            "Title & Comments...",
+                            |p, rect, _| {
+                                p.text(
+                                    rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    icon::NOTE_PENCIL,
+                                    FontId::proportional(15.0),
+                                    icon_fg,
+                                );
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.dialog =
+                                ActiveDialog::TitleComments(self.current_editor().song.metadata.clone());
+                        }
+
+                        ui.separator();
+
+                        let can_copy = self.current_editor().has_copyable_content();
+                        if toolbar_icon_btn(
+                            ui,
+                            Vec2::new(26.0, btn_h),
+                            lbl_opt("Cut"),
+                            can_copy,
+                            false,
+                            surface,
+                            accent_c,
+                            border_c,
+                            if can_copy { text_fg } else { disabled_fg },
+                            "Cut (Ctrl+X)",
+                            |p, rect, en| {
+                                p.text(
+                                    rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    icon::SCISSORS,
+                                    FontId::proportional(15.0),
+                                    if en { icon_fg } else { disabled_fg },
+                                );
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.current_editor_mut().copy(true);
+                        }
+
+                        if toolbar_icon_btn(
+                            ui,
+                            Vec2::new(26.0, btn_h),
+                            lbl_opt("Copy"),
+                            can_copy,
+                            false,
+                            surface,
+                            accent_c,
+                            border_c,
+                            if can_copy { text_fg } else { disabled_fg },
+                            "Copy (Ctrl+C)",
+                            |p, rect, en| {
+                                p.text(
+                                    rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    icon::COPY,
+                                    FontId::proportional(15.0),
+                                    if en { icon_fg } else { disabled_fg },
+                                );
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.current_editor_mut().copy(false);
+                        }
+
+                        let can_paste = self.current_editor().has_valid_clipboard();
+                        if toolbar_icon_btn(
+                            ui,
+                            Vec2::new(26.0, btn_h),
+                            lbl_opt("Paste"),
+                            can_paste,
+                            false,
+                            surface,
+                            accent_c,
+                            border_c,
+                            if can_paste { text_fg } else { disabled_fg },
+                            "Paste (Ctrl+V)",
+                            |p, rect, en| {
+                                p.text(
+                                    rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    icon::CLIPBOARD,
+                                    FontId::proportional(15.0),
+                                    if en { icon_fg } else { disabled_fg },
+                                );
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.trigger_paste();
+                        }
+
+                        let can_undo = !self.current_editor().undo_stack.is_empty();
+                        if toolbar_icon_btn(
+                            ui,
+                            Vec2::new(26.0, btn_h),
+                            lbl_opt("Undo"),
+                            can_undo,
+                            false,
+                            surface,
+                            accent_c,
+                            border_c,
+                            if can_undo { text_fg } else { disabled_fg },
+                            "Undo (Ctrl+Z)",
+                            |p, rect, en| {
+                                p.text(
+                                    rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    icon::ARROW_COUNTER_CLOCKWISE,
+                                    FontId::proportional(15.0),
+                                    if en { icon_fg } else { disabled_fg },
+                                );
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.current_editor_mut().undo();
+                        }
+
+                        let can_redo = !self.current_editor().redo_stack.is_empty();
+                        if toolbar_icon_btn(
+                            ui,
+                            Vec2::new(26.0, btn_h),
+                            lbl_opt("Redo"),
+                            can_redo,
+                            false,
+                            surface,
+                            accent_c,
+                            border_c,
+                            if can_redo { text_fg } else { disabled_fg },
+                            "Redo (Ctrl+Y)",
+                            |p, rect, en| {
+                                p.text(
+                                    rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    icon::ARROW_CLOCKWISE,
+                                    FontId::proportional(15.0),
+                                    if en { icon_fg } else { disabled_fg },
+                                );
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.current_editor_mut().redo();
+                        }
+
+                        ui.separator();
+
+                        let green_play = Color32::from_rgb(0x22, 0xC5, 0x5E);
+                        let green_active_bg = Color32::from_rgba_unmultiplied(0x22, 0xC5, 0x5E, 42);
+                        let active_is_playing =
+                            playback.is_playing && Some(self.current_doc().id) == self.playback_tab_id;
+                        let play_track_active =
+                            active_is_playing && self.playback_mode_all == Some(false);
+                        if toolbar_icon_btn(
+                            ui,
+                            Vec2::new(26.0, btn_h),
+                            lbl_opt("Play"),
+                            true,
+                            play_track_active,
+                            surface,
+                            green_active_bg,
+                            green_play,
+                            text_fg,
+                            "Play Current Track (F5)",
+                            |p, rect, _| {
+                                p.text(
+                                    rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    icon::PLAY,
+                                    FontId::proportional(15.0),
+                                    green_play,
+                                );
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.start_play(true);
+                        }
+
+                        let play_all_active =
+                            active_is_playing && self.playback_mode_all == Some(true);
+                        if toolbar_icon_btn(
+                            ui,
+                            Vec2::new(32.0, btn_h),
+                            lbl_opt("Play All"),
+                            true,
+                            play_all_active,
+                            surface,
+                            green_active_bg,
+                            green_play,
+                            text_fg,
+                            "Play All Tracks (F6)",
+                            |p, rect, _| {
+                                let c = rect.center();
+                                p.text(
+                                    Pos2::new(c.x - 4.0, c.y),
+                                    Align2::CENTER_CENTER,
+                                    icon::PLAY,
+                                    FontId::proportional(13.5),
+                                    green_play,
+                                );
+                                p.text(
+                                    Pos2::new(c.x + 4.0, c.y),
+                                    Align2::CENTER_CENTER,
+                                    icon::PLAY,
+                                    FontId::proportional(13.5),
+                                    green_play,
+                                );
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.start_play(false);
+                        }
+
+                        let red_stop = Color32::from_rgb(0xEF, 0x44, 0x44);
+                        if toolbar_icon_btn(
+                            ui,
+                            Vec2::new(26.0, btn_h),
+                            lbl_opt("Stop"),
+                            playback.is_playing,
+                            false,
+                            surface,
+                            accent_c,
+                            border_c,
+                            if playback.is_playing { text_fg } else { disabled_fg },
+                            "Stop Playback (F8)",
+                            |p, rect, en| {
+                                p.text(
+                                    rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    icon::STOP,
+                                    FontId::proportional(15.0),
+                                    if en { red_stop } else { disabled_fg },
+                                );
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.stop_playback_now(true);
+                        }
+
+                        ui.separator();
+
+                        let preview_mode = self.current_editor().play_while_editing;
+                        let preview_on = !matches!(preview_mode, PlayWhileEditingMode::Off);
+                        let preview_tip = match preview_mode {
+                            PlayWhileEditingMode::Off => "Preview While Editing: Off (click to change)",
+                            PlayWhileEditingMode::CurrentTrack => {
+                                "Preview While Editing: Current Track (click to change)"
+                            }
+                            PlayWhileEditingMode::AllTracks => {
+                                "Preview While Editing: All Tracks (click to change)"
+                            }
                         };
-                    }
+                        let preview_resp = toolbar_icon_btn(
+                            ui,
+                            Vec2::new(26.0, btn_h),
+                            lbl_opt("Preview"),
+                            true,
+                            preview_on,
+                            surface,
+                            accent_c,
+                            accent_c,
+                            if preview_on { accent_fg } else { text_fg },
+                            preview_tip,
+                            |p, rect, _| {
+                                let g = if preview_on { icon::EAR } else { icon::EAR_SLASH };
+                                let col = if preview_on { accent_fg } else { icon_fg };
+                                p.text(
+                                    rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    g,
+                                    FontId::proportional(15.0),
+                                    col,
+                                );
+                            },
+                        );
+                        let preview_popup_id = ui.make_persistent_id("preview_mode_popup");
+                        if preview_resp.clicked() {
+                            ui.memory_mut(|mem| mem.toggle_popup(preview_popup_id));
+                        }
+                        egui::popup_below_widget(
+                            ui,
+                            preview_popup_id,
+                            &preview_resp,
+                            egui::PopupCloseBehavior::CloseOnClickOutside,
+                            |ui| {
+                                ui.set_min_width(145.0);
+                                let ed = self.current_editor_mut();
+                                if ui
+                                    .selectable_label(
+                                        matches!(ed.play_while_editing, PlayWhileEditingMode::Off),
+                                        "Preview: Off",
+                                    )
+                                    .clicked()
+                                {
+                                    ed.play_while_editing = PlayWhileEditingMode::Off;
+                                    ui.memory_mut(|mem| mem.close_popup());
+                                }
+                                if ui
+                                    .selectable_label(
+                                        matches!(
+                                            ed.play_while_editing,
+                                            PlayWhileEditingMode::CurrentTrack
+                                        ),
+                                        "Preview: Current Track",
+                                    )
+                                    .clicked()
+                                {
+                                    ed.play_while_editing = PlayWhileEditingMode::CurrentTrack;
+                                    ui.memory_mut(|mem| mem.close_popup());
+                                }
+                                if ui
+                                    .selectable_label(
+                                        matches!(
+                                            ed.play_while_editing,
+                                            PlayWhileEditingMode::AllTracks
+                                        ),
+                                        "Preview: All Tracks",
+                                    )
+                                    .clicked()
+                                {
+                                    ed.play_while_editing = PlayWhileEditingMode::AllTracks;
+                                    ui.memory_mut(|mem| mem.close_popup());
+                                }
+                            },
+                        );
 
-                    let metro_on = self.options.metronome_enabled;
-                    let metro_tip = if metro_on {
-                        "Metronome: On (click to mute)"
-                    } else {
-                        "Metronome: Off (click to enable)"
-                    };
-                    if toolbar_icon_btn(
-                        ui,
-                        Vec2::new(26.0, btn_h),
-                        lbl_opt("Met."),
-                        true,
-                        metro_on,
-                        surface,
-                        accent_c,
-                        accent_c,
-                        if metro_on { accent_fg } else { text_fg },
-                        metro_tip,
-                        |p, rect, _| {
-                            let col = if metro_on { accent_fg } else { icon_fg };
-                            p.text(
-                                rect.center(),
-                                Align2::CENTER_CENTER,
-                                icon::METRONOME,
-                                FontId::proportional(15.0),
-                                col,
-                            );
-                        },
-                    )
-                    .clicked()
-                    {
-                        self.toggle_metronome();
-                    }
+                        ui.separator();
 
-                    let rewind_on = self.options.rewind_on_stop;
-                    let rewind_tip = if rewind_on {
-                        "Rewind on Stop: On (cursor returns to playback start)"
-                    } else {
-                        "Rewind on Stop: Off (cursor stays at stopped position)"
-                    };
-                    if toolbar_icon_btn(
-                        ui,
-                        Vec2::new(26.0, btn_h),
-                        lbl_opt("Return"),
-                        true,
-                        rewind_on,
-                        surface,
-                        accent_c,
-                        accent_c,
-                        if rewind_on { accent_fg } else { text_fg },
-                        rewind_tip,
-                        |p, rect, _| {
-                            let col = if rewind_on { accent_fg } else { icon_fg };
-                            p.text(
-                                rect.center(),
-                                Align2::CENTER_CENTER,
-                                icon::SKIP_BACK,
-                                FontId::proportional(15.0),
-                                col,
-                            );
-                        },
-                    )
-                    .clicked()
-                    {
-                        self.options.rewind_on_stop = !self.options.rewind_on_stop;
-                        self.options.save();
-                    }
+                        let cur_bpm = if active_is_playing {
+                            playback.current_bpm.clamp(30, 500)
+                        } else {
+                            let ed = self.current_editor();
+                            let exact_plain = ed
+                                .current_track()
+                                .map_or(0.0, |t| t.track_space_to_plain_exact(ed.cursor.space_idx));
+                            ed.song
+                                .tempo_at_cursor(exact_plain, ed.ignore_repeats_on_playback)
+                        };
+                        let init_bpm = self.current_editor().song.initial_tempo.clamp(30, 500);
+                        let disp_bpm = if self.toolbar_show_initial_tempo {
+                            init_bpm
+                        } else {
+                            cur_bpm
+                        };
+                        let tempo_tip = if self.toolbar_show_initial_tempo {
+                            format!(
+                                "Song Original Tempo: {init_bpm} BPM (Current: {cur_bpm} BPM)\nLeft-click: Tempo & Tap Tempo...\nRight-click: switch to current tempo"
+                            )
+                        } else {
+                            format!(
+                                "Current Tempo: {cur_bpm} BPM (Song Start: {init_bpm} BPM)\nLeft-click: Tempo & Tap Tempo...\nRight-click: switch to song original tempo"
+                            )
+                        };
+                        let tempo_resp = if show_labels {
+                            toolbar_icon_btn(
+                                ui,
+                                Vec2::new(62.0, btn_h),
+                                Some("Tempo"),
+                                true,
+                                false,
+                                surface,
+                                accent_c,
+                                border_c,
+                                text_fg,
+                                &tempo_tip,
+                                |p, rect, _| {
+                                    p.text(
+                                        rect.center(),
+                                        Align2::CENTER_CENTER,
+                                        format!("{disp_bpm} BPM"),
+                                        FontId::proportional(11.5),
+                                        text_fg,
+                                    );
+                                },
+                            )
+                        } else {
+                            ui.add(
+                                egui::Button::new(
+                                    egui::RichText::new(format!("{disp_bpm} BPM"))
+                                        .size(12.0)
+                                        .strong()
+                                        .color(text_fg),
+                                )
+                                .fill(surface)
+                                .min_size(Vec2::new(62.0, 24.0)),
+                            )
+                            .on_hover_text(&tempo_tip)
+                        };
+                        if tempo_resp.secondary_clicked() {
+                            self.toolbar_show_initial_tempo = !self.toolbar_show_initial_tempo;
+                        } else if tempo_resp.clicked() {
+                            let at_song_start = self.current_editor().cursor.space_idx == 0;
+                            self.dialog = ActiveDialog::Tempo {
+                                bpm: disp_bpm.clamp(30, 500),
+                                apply_initial: self.toolbar_show_initial_tempo || at_song_start,
+                                last_tap: None,
+                                tap_intervals: Vec::new(),
+                            };
+                        }
 
-                    let play_repeats = !self.current_editor().ignore_repeats_on_playback;
-                    let rep_tip = if play_repeats {
-                        "Playing repeats"
-                    } else {
-                        "Ignoring repeats"
-                    };
-                    if toolbar_icon_btn(
-                        ui,
-                        Vec2::new(26.0, btn_h),
-                        lbl_opt("Repeat"),
-                        true,
-                        play_repeats,
-                        surface,
-                        accent_c,
-                        accent_c,
-                        if play_repeats { accent_fg } else { text_fg },
-                        rep_tip,
-                        |p, rect, _| {
-                            let col = if play_repeats { accent_fg } else { icon_fg };
-                            p.text(
-                                rect.center(),
-                                Align2::CENTER_CENTER,
-                                icon::ARROWS_COUNTER_CLOCKWISE,
-                                FontId::proportional(15.0),
-                                col,
-                            );
-                        },
-                    )
-                    .clicked()
-                    {
-                        let ed = self.current_editor_mut();
-                        ed.ignore_repeats_on_playback = !ed.ignore_repeats_on_playback;
-                    }
+                        let metro_on = self.options.metronome_enabled;
+                        let metro_tip = if metro_on {
+                            "Metronome: On (click to mute)"
+                        } else {
+                            "Metronome: Off (click to enable)"
+                        };
+                        if toolbar_icon_btn(
+                            ui,
+                            Vec2::new(26.0, btn_h),
+                            lbl_opt("Met."),
+                            true,
+                            metro_on,
+                            surface,
+                            accent_c,
+                            accent_c,
+                            if metro_on { accent_fg } else { text_fg },
+                            metro_tip,
+                            |p, rect, _| {
+                                let col = if metro_on { accent_fg } else { icon_fg };
+                                p.text(
+                                    rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    icon::METRONOME,
+                                    FontId::proportional(15.0),
+                                    col,
+                                );
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.toggle_metronome();
+                        }
+
+                        let rewind_on = self.options.rewind_on_stop;
+                        let rewind_tip = if rewind_on {
+                            "Rewind on Stop: On (cursor returns to playback start)"
+                        } else {
+                            "Rewind on Stop: Off (cursor stays at stopped position)"
+                        };
+                        if toolbar_icon_btn(
+                            ui,
+                            Vec2::new(26.0, btn_h),
+                            lbl_opt("Return"),
+                            true,
+                            rewind_on,
+                            surface,
+                            accent_c,
+                            accent_c,
+                            if rewind_on { accent_fg } else { text_fg },
+                            rewind_tip,
+                            |p, rect, _| {
+                                let col = if rewind_on { accent_fg } else { icon_fg };
+                                p.text(
+                                    rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    icon::SKIP_BACK,
+                                    FontId::proportional(15.0),
+                                    col,
+                                );
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.options.rewind_on_stop = !self.options.rewind_on_stop;
+                            self.options.save();
+                        }
+
+                        let play_repeats = !self.current_editor().ignore_repeats_on_playback;
+                        let rep_tip = if play_repeats {
+                            "Playing repeats"
+                        } else {
+                            "Ignoring repeats"
+                        };
+                        if toolbar_icon_btn(
+                            ui,
+                            Vec2::new(26.0, btn_h),
+                            lbl_opt("Repeat"),
+                            true,
+                            play_repeats,
+                            surface,
+                            accent_c,
+                            accent_c,
+                            if play_repeats { accent_fg } else { text_fg },
+                            rep_tip,
+                            |p, rect, _| {
+                                let col = if play_repeats { accent_fg } else { icon_fg };
+                                p.text(
+                                    rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    icon::ARROWS_COUNTER_CLOCKWISE,
+                                    FontId::proportional(15.0),
+                                    col,
+                                );
+                            },
+                        )
+                        .clicked()
+                        {
+                            let ed = self.current_editor_mut();
+                            ed.ignore_repeats_on_playback = !ed.ignore_repeats_on_playback;
+                        }
+                    });
                 });
-            });
+        }
+        // macOS: Logic Pro-style control bar.
+        #[cfg(target_os = "macos")]
+        {
+            // Studio Toolbar (compact icon-only or labeled when enabled in General options)
+            let show_labels = self.options.display_toolbar_labels;
+            let btn_h = if show_labels { 38.0 } else { 26.0 };
+            let lbl_opt = |s: &'static str| show_labels.then_some(s);
+            let accent_fg = ThemeColors::contrast_fg(colors.accent);
+            let capsule_fill = dialogs::shade(bg_chrome, -9);
+            let capsule_stroke = Stroke::new(1.0_f32, dialogs::shade(bg_chrome, -16));
+            let paint_capsule = |ui: &egui::Ui, idx: egui::layers::ShapeIdx, start_x: f32| {
+                let r = ui.min_rect();
+                let rect = Rect::from_min_max(
+                    Pos2::new(start_x - 3.0, r.center().y - btn_h * 0.5 - 3.0),
+                    Pos2::new(ui.cursor().min.x - ui.spacing().item_spacing.x + 3.0, r.center().y + btn_h * 0.5 + 3.0),
+                );
+                ui.painter().set(
+                    idx,
+                    egui::Shape::rect_filled(rect, CornerRadius::same(7), capsule_fill),
+                );
+                ui.painter().rect_stroke(rect, CornerRadius::same(7), capsule_stroke, StrokeKind::Inside);
+            };
+            let toolbar_resp = egui::TopBottomPanel::top("rabit_toolbar")
+                .show_separator_line(false)
+                .frame(
+                    egui::Frame::new()
+                        .fill(bg_chrome)
+                        .inner_margin(egui::Margin::symmetric(12, 6)),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = if show_labels { 4.0 } else { 2.0 };
+
+                        if toolbar_icon_btn(
+                            ui,
+                            Vec2::new(30.0, btn_h),
+                            lbl_opt("New"),
+                            true,
+                            false,
+                            surface,
+                            accent_c,
+                            border_c,
+                            text_fg,
+                            &format!("New Song ({})", sc("Ctrl+N")),
+                            |p, rect, _| {
+                                p.text(
+                                    rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    icon::FILE_PLUS,
+                                    FontId::proportional(15.0),
+                                    icon_fg,
+                                );
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.dialog = ActiveDialog::NewSong {
+                                spaces_per_bar: 16,
+                                num_bars: 8,
+                                tempo: 120,
+                            };
+                        }
+
+                        let open_tint = Color32::from_rgb(0xEB, 0xE6, 0xA9);
+                        if toolbar_icon_btn(
+                            ui,
+                            Vec2::new(30.0, btn_h),
+                            lbl_opt("Open"),
+                            true,
+                            false,
+                            surface,
+                            accent_c,
+                            border_c,
+                            text_fg,
+                            &format!("Open .tbt ({})", sc("Ctrl+O")),
+                            |p, rect, _| {
+                                paint_duotone_icon(
+                                    p,
+                                    rect.center(),
+                                    icon::FOLDER_OPEN,
+                                    15.0,
+                                    open_tint,
+                                    true,
+                                );
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.open_tbt_dialog();
+                        }
+
+                        let save_tint = Color32::from_rgb(0x54, 0x54, 0xE9);
+                        if toolbar_icon_btn(
+                            ui,
+                            Vec2::new(30.0, btn_h),
+                            lbl_opt("Save"),
+                            true,
+                            false,
+                            surface,
+                            accent_c,
+                            border_c,
+                            text_fg,
+                            &format!("Save .tbt ({})", sc("Ctrl+S")),
+                            |p, rect, _| {
+                                paint_duotone_icon(
+                                    p,
+                                    rect.center(),
+                                    icon::FLOPPY_DISK,
+                                    15.0,
+                                    save_tint,
+                                    false,
+                                );
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.save_tbt(false);
+                        }
+
+                        ui.add_space(10.0);
+
+                        if toolbar_icon_btn(
+                            ui,
+                            Vec2::new(30.0, btn_h),
+                            lbl_opt("Info"),
+                            true,
+                            false,
+                            surface,
+                            accent_c,
+                            border_c,
+                            text_fg,
+                            "Title & Comments...",
+                            |p, rect, _| {
+                                p.text(
+                                    rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    icon::NOTE_PENCIL,
+                                    FontId::proportional(15.0),
+                                    icon_fg,
+                                );
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.dialog =
+                                ActiveDialog::TitleComments(self.current_editor().song.metadata.clone());
+                        }
+
+                        ui.add_space(10.0);
+
+                        let can_copy = self.current_editor().has_copyable_content();
+                        if toolbar_icon_btn(
+                            ui,
+                            Vec2::new(30.0, btn_h),
+                            lbl_opt("Cut"),
+                            can_copy,
+                            false,
+                            surface,
+                            accent_c,
+                            border_c,
+                            if can_copy { text_fg } else { disabled_fg },
+                            &format!("Cut ({})", sc("Ctrl+X")),
+                            |p, rect, en| {
+                                p.text(
+                                    rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    icon::SCISSORS,
+                                    FontId::proportional(15.0),
+                                    if en { icon_fg } else { disabled_fg },
+                                );
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.current_editor_mut().copy(true);
+                        }
+
+                        if toolbar_icon_btn(
+                            ui,
+                            Vec2::new(30.0, btn_h),
+                            lbl_opt("Copy"),
+                            can_copy,
+                            false,
+                            surface,
+                            accent_c,
+                            border_c,
+                            if can_copy { text_fg } else { disabled_fg },
+                            &format!("Copy ({})", sc("Ctrl+C")),
+                            |p, rect, en| {
+                                p.text(
+                                    rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    icon::COPY,
+                                    FontId::proportional(15.0),
+                                    if en { icon_fg } else { disabled_fg },
+                                );
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.current_editor_mut().copy(false);
+                        }
+
+                        let can_paste = self.current_editor().has_valid_clipboard();
+                        if toolbar_icon_btn(
+                            ui,
+                            Vec2::new(30.0, btn_h),
+                            lbl_opt("Paste"),
+                            can_paste,
+                            false,
+                            surface,
+                            accent_c,
+                            border_c,
+                            if can_paste { text_fg } else { disabled_fg },
+                            &format!("Paste ({})", sc("Ctrl+V")),
+                            |p, rect, en| {
+                                p.text(
+                                    rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    icon::CLIPBOARD,
+                                    FontId::proportional(15.0),
+                                    if en { icon_fg } else { disabled_fg },
+                                );
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.trigger_paste();
+                        }
+
+                        let can_undo = !self.current_editor().undo_stack.is_empty();
+                        if toolbar_icon_btn(
+                            ui,
+                            Vec2::new(30.0, btn_h),
+                            lbl_opt("Undo"),
+                            can_undo,
+                            false,
+                            surface,
+                            accent_c,
+                            border_c,
+                            if can_undo { text_fg } else { disabled_fg },
+                            &format!("Undo ({})", sc("Ctrl+Z")),
+                            |p, rect, en| {
+                                p.text(
+                                    rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    icon::ARROW_COUNTER_CLOCKWISE,
+                                    FontId::proportional(15.0),
+                                    if en { icon_fg } else { disabled_fg },
+                                );
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.current_editor_mut().undo();
+                        }
+
+                        let can_redo = !self.current_editor().redo_stack.is_empty();
+                        if toolbar_icon_btn(
+                            ui,
+                            Vec2::new(30.0, btn_h),
+                            lbl_opt("Redo"),
+                            can_redo,
+                            false,
+                            surface,
+                            accent_c,
+                            border_c,
+                            if can_redo { text_fg } else { disabled_fg },
+                            &format!("Redo ({})", sc("Ctrl+Y")),
+                            |p, rect, en| {
+                                p.text(
+                                    rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    icon::ARROW_CLOCKWISE,
+                                    FontId::proportional(15.0),
+                                    if en { icon_fg } else { disabled_fg },
+                                );
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.current_editor_mut().redo();
+                        }
+
+                        // Logic-style: centre the transport / LCD / mode group in the control bar.
+                        let center_w_id = egui::Id::new("rabit_toolbar_center_w");
+                        let center_w: f32 = ui.ctx().data(|d| d.get_temp(center_w_id)).unwrap_or(0.0);
+                        let ideal_x = ui.max_rect().center().x - center_w * 0.5;
+                        ui.add_space((ideal_x - ui.cursor().min.x).max(18.0));
+                        let center_start_x = ui.cursor().min.x;
+
+                        let transport_bg = ui.painter().add(egui::Shape::Noop);
+                        let transport_x = ui.cursor().min.x;
+                        let green_play = Color32::from_rgb(0x30, 0xD1, 0x58);
+                        let green_active_bg = Color32::from_rgba_unmultiplied(0x30, 0xD1, 0x58, 48);
+                        let active_is_playing =
+                            playback.is_playing && Some(self.current_doc().id) == self.playback_tab_id;
+                        let play_track_active =
+                            active_is_playing && self.playback_mode_all == Some(false);
+                        if toolbar_icon_btn(
+                            ui,
+                            Vec2::new(30.0, btn_h),
+                            lbl_opt("Play"),
+                            true,
+                            play_track_active,
+                            surface,
+                            green_active_bg,
+                            green_play,
+                            text_fg,
+                            &format!("Play Current Track ({})", sc("F5")),
+                            |p, rect, _| {
+                                p.text(
+                                    rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    icon::PLAY,
+                                    FontId::proportional(15.0),
+                                    if play_track_active { green_play } else { icon_fg },
+                                );
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.start_play(true);
+                        }
+
+                        let play_all_active =
+                            active_is_playing && self.playback_mode_all == Some(true);
+                        if toolbar_icon_btn(
+                            ui,
+                            Vec2::new(36.0, btn_h),
+                            lbl_opt("Play All"),
+                            true,
+                            play_all_active,
+                            surface,
+                            green_active_bg,
+                            green_play,
+                            text_fg,
+                            &format!("Play All Tracks ({})", sc("F6")),
+                            |p, rect, _| {
+                                let c = rect.center();
+                                let col = if play_all_active { green_play } else { icon_fg };
+                                p.text(
+                                    Pos2::new(c.x - 4.0, c.y),
+                                    Align2::CENTER_CENTER,
+                                    icon::PLAY,
+                                    FontId::proportional(13.5),
+                                    col,
+                                );
+                                p.text(
+                                    Pos2::new(c.x + 4.0, c.y),
+                                    Align2::CENTER_CENTER,
+                                    icon::PLAY,
+                                    FontId::proportional(13.5),
+                                    col,
+                                );
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.start_play(false);
+                        }
+
+                        if toolbar_icon_btn(
+                            ui,
+                            Vec2::new(30.0, btn_h),
+                            lbl_opt("Stop"),
+                            playback.is_playing,
+                            false,
+                            surface,
+                            accent_c,
+                            border_c,
+                            if playback.is_playing { text_fg } else { disabled_fg },
+                            &format!("Stop Playback ({})", sc("F8")),
+                            |p, rect, en| {
+                                p.text(
+                                    rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    icon::STOP,
+                                    FontId::proportional(15.0),
+                                    if en { icon_fg } else { disabled_fg },
+                                );
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.stop_playback_now(true);
+                        }
+                        paint_capsule(ui, transport_bg, transport_x);
+                        ui.add_space(10.0);
+
+                        let cur_bpm = if active_is_playing {
+                            playback.current_bpm.clamp(30, 500)
+                        } else {
+                            let ed = self.current_editor();
+                            let exact_plain = ed
+                                .current_track()
+                                .map_or(0.0, |t| t.track_space_to_plain_exact(ed.cursor.space_idx));
+                            ed.song
+                                .tempo_at_cursor(exact_plain, ed.ignore_repeats_on_playback)
+                        };
+                        let init_bpm = self.current_editor().song.initial_tempo.clamp(30, 500);
+                        let disp_bpm = if self.toolbar_show_initial_tempo {
+                            init_bpm
+                        } else {
+                            cur_bpm
+                        };
+                        let tempo_tip = if self.toolbar_show_initial_tempo {
+                            format!(
+                                "Song Original Tempo: {init_bpm} BPM (Current: {cur_bpm} BPM)\nLeft-click: Tempo & Tap Tempo...\nRight-click: switch to current tempo"
+                            )
+                        } else {
+                            format!(
+                                "Current Tempo: {cur_bpm} BPM (Song Start: {init_bpm} BPM)\nLeft-click: Tempo & Tap Tempo...\nRight-click: switch to song original tempo"
+                            )
+                        };
+                        let lcd_bar = if active_is_playing {
+                            playback.current_bar
+                        } else {
+                            let ed = self.current_editor();
+                            let exact_plain = ed
+                                .current_track()
+                                .map_or(0.0, |t| t.track_space_to_plain_exact(ed.cursor.space_idx));
+                            ed.song
+                                .bar_number_for_plain((exact_plain + 1e-6).floor() as usize)
+                        };
+                        let tempo_resp = lcd_display(
+                            ui,
+                            lcd_bar,
+                            disp_bpm,
+                            self.toolbar_show_initial_tempo,
+                            &tempo_tip,
+                            btn_h,
+                            capsule_fill,
+                            capsule_stroke.color,
+                            text_fg,
+                            title_muted,
+                        );
+                        ui.add_space(10.0);
+                        let modes_bg = ui.painter().add(egui::Shape::Noop);
+                        let modes_x = ui.cursor().min.x;
+                        if tempo_resp.secondary_clicked() {
+                            self.toolbar_show_initial_tempo = !self.toolbar_show_initial_tempo;
+                        } else if tempo_resp.clicked() {
+                            let at_song_start = self.current_editor().cursor.space_idx == 0;
+                            self.dialog = ActiveDialog::Tempo {
+                                bpm: disp_bpm.clamp(30, 500),
+                                apply_initial: self.toolbar_show_initial_tempo || at_song_start,
+                                last_tap: None,
+                                tap_intervals: Vec::new(),
+                            };
+                        }
+
+                        let metro_on = self.options.metronome_enabled;
+                        let metro_tip = if metro_on {
+                            "Metronome: On (click to mute)"
+                        } else {
+                            "Metronome: Off (click to enable)"
+                        };
+                        if toolbar_icon_btn(
+                            ui,
+                            Vec2::new(30.0, btn_h),
+                            lbl_opt("Met."),
+                            true,
+                            metro_on,
+                            surface,
+                            accent_c,
+                            accent_c,
+                            if metro_on { accent_fg } else { text_fg },
+                            metro_tip,
+                            |p, rect, _| {
+                                let col = if metro_on { accent_fg } else { icon_fg };
+                                p.text(
+                                    rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    icon::METRONOME,
+                                    FontId::proportional(15.0),
+                                    col,
+                                );
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.toggle_metronome();
+                        }
+
+                        let rewind_on = self.options.rewind_on_stop;
+                        let rewind_tip = if rewind_on {
+                            "Rewind on Stop: On (cursor returns to playback start)"
+                        } else {
+                            "Rewind on Stop: Off (cursor stays at stopped position)"
+                        };
+                        if toolbar_icon_btn(
+                            ui,
+                            Vec2::new(30.0, btn_h),
+                            lbl_opt("Return"),
+                            true,
+                            rewind_on,
+                            surface,
+                            accent_c,
+                            accent_c,
+                            if rewind_on { accent_fg } else { text_fg },
+                            rewind_tip,
+                            |p, rect, _| {
+                                let col = if rewind_on { accent_fg } else { icon_fg };
+                                p.text(
+                                    rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    icon::SKIP_BACK,
+                                    FontId::proportional(15.0),
+                                    col,
+                                );
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.options.rewind_on_stop = !self.options.rewind_on_stop;
+                            self.options.save();
+                        }
+
+                        let play_repeats = !self.current_editor().ignore_repeats_on_playback;
+                        let cycle_yellow = Color32::from_rgb(0xF2, 0xC1, 0x4E);
+                        let cycle_fg = Color32::from_rgb(0x1E, 0x1A, 0x10);
+                        let rep_tip = if play_repeats {
+                            "Playing repeats"
+                        } else {
+                            "Ignoring repeats"
+                        };
+                        if toolbar_icon_btn(
+                            ui,
+                            Vec2::new(30.0, btn_h),
+                            lbl_opt("Repeat"),
+                            true,
+                            play_repeats,
+                            surface,
+                            cycle_yellow,
+                            cycle_yellow,
+                            if play_repeats { cycle_fg } else { text_fg },
+                            rep_tip,
+                            |p, rect, _| {
+                                let col = if play_repeats { cycle_fg } else { icon_fg };
+                                p.text(
+                                    rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    icon::ARROWS_COUNTER_CLOCKWISE,
+                                    FontId::proportional(15.0),
+                                    col,
+                                );
+                            },
+                        )
+                        .clicked()
+                        {
+                            let ed = self.current_editor_mut();
+                            ed.ignore_repeats_on_playback = !ed.ignore_repeats_on_playback;
+                        }
+
+                        let preview_mode = self.current_editor().play_while_editing;
+                        let preview_on = !matches!(preview_mode, PlayWhileEditingMode::Off);
+                        let preview_tip = match preview_mode {
+                            PlayWhileEditingMode::Off => "Preview While Editing: Off (click to change)",
+                            PlayWhileEditingMode::CurrentTrack => {
+                                "Preview While Editing: Current Track (click to change)"
+                            }
+                            PlayWhileEditingMode::AllTracks => {
+                                "Preview While Editing: All Tracks (click to change)"
+                            }
+                        };
+                        let preview_resp = toolbar_icon_btn(
+                            ui,
+                            Vec2::new(30.0, btn_h),
+                            lbl_opt("Preview"),
+                            true,
+                            preview_on,
+                            surface,
+                            accent_c,
+                            accent_c,
+                            if preview_on { accent_fg } else { text_fg },
+                            preview_tip,
+                            |p, rect, _| {
+                                let g = if preview_on { icon::EAR } else { icon::EAR_SLASH };
+                                let col = if preview_on { accent_fg } else { icon_fg };
+                                p.text(
+                                    rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    g,
+                                    FontId::proportional(15.0),
+                                    col,
+                                );
+                            },
+                        );
+                        let preview_popup_id = ui.make_persistent_id("preview_mode_popup");
+                        if preview_resp.clicked() {
+                            ui.memory_mut(|mem| mem.toggle_popup(preview_popup_id));
+                        }
+                        egui::popup_below_widget(
+                            ui,
+                            preview_popup_id,
+                            &preview_resp,
+                            egui::PopupCloseBehavior::CloseOnClickOutside,
+                            |ui| {
+                                ui.set_min_width(145.0);
+                                let ed = self.current_editor_mut();
+                                if ui
+                                    .selectable_label(
+                                        matches!(ed.play_while_editing, PlayWhileEditingMode::Off),
+                                        "Preview: Off",
+                                    )
+                                    .clicked()
+                                {
+                                    ed.play_while_editing = PlayWhileEditingMode::Off;
+                                    ui.memory_mut(|mem| mem.close_popup());
+                                }
+                                if ui
+                                    .selectable_label(
+                                        matches!(
+                                            ed.play_while_editing,
+                                            PlayWhileEditingMode::CurrentTrack
+                                        ),
+                                        "Preview: Current Track",
+                                    )
+                                    .clicked()
+                                {
+                                    ed.play_while_editing = PlayWhileEditingMode::CurrentTrack;
+                                    ui.memory_mut(|mem| mem.close_popup());
+                                }
+                                if ui
+                                    .selectable_label(
+                                        matches!(
+                                            ed.play_while_editing,
+                                            PlayWhileEditingMode::AllTracks
+                                        ),
+                                        "Preview: All Tracks",
+                                    )
+                                    .clicked()
+                                {
+                                    ed.play_while_editing = PlayWhileEditingMode::AllTracks;
+                                    ui.memory_mut(|mem| mem.close_popup());
+                                }
+                            },
+                        );
+                        paint_capsule(ui, modes_bg, modes_x);
+
+                        let measured = ui.min_rect().right() - center_start_x;
+                        if (measured - center_w).abs() > 0.5 {
+                            ui.ctx().data_mut(|d| d.insert_temp(center_w_id, measured));
+                            ui.ctx().request_repaint();
+                        }
+                    });
+                });
+            ctx.layer_painter(egui::LayerId::background()).hline(
+                toolbar_resp.response.rect.x_range(),
+                toolbar_resp.response.rect.bottom() - 0.5,
+                Stroke::new(1.0_f32, border_c),
+            );
+        }
 
         // Second top row: smoothly animated Multi-Tab Bar (only visible when tabs.len() > 1)
         self.render_tab_bar(
@@ -3137,7 +3856,7 @@ impl eframe::App for RabitApp {
                             )
                             .sense(Sense::click()),
                         )
-                        .on_hover_text("Time at Cursor / Song Duration (Ctrl+#)");
+                        .on_hover_text(format!("Time at Cursor / Song Duration ({})", sc("Ctrl+#")));
                     if time_resp.clicked() {
                         open_time_dialog = true;
                     }
@@ -3395,7 +4114,7 @@ impl eframe::App for RabitApp {
             }
         }
 
-        if !is_maximized {
+        if !is_maximized && !cfg!(target_os = "macos") {
             let fg_painter = ctx.layer_painter(egui::LayerId::new(
                 egui::Order::Foreground,
                 egui::Id::new("rabit_outer_border"),
@@ -3446,6 +4165,7 @@ fn register_windows_emoji_fonts(fonts: &mut egui::FontDefinitions) {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn handle_borderless_window_resize(ctx: &Context, is_maximized: bool) {
     if is_maximized {
         return;
@@ -3505,6 +4225,7 @@ fn handle_borderless_window_resize(ctx: &Context, is_maximized: bool) {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(not(target_os = "macos"))]
 fn toolbar_icon_btn(
     ui: &mut egui::Ui,
     size: Vec2,
@@ -3554,6 +4275,68 @@ fn toolbar_icon_btn(
             StrokeKind::Inside,
         );
     }
+    if let Some(lbl) = label {
+        let icon_rect = Rect::from_min_max(
+            Pos2::new(rect.left(), rect.top() + 2.0),
+            Pos2::new(rect.right(), rect.bottom() - 14.0),
+        );
+        paint_glyph(ui.painter(), icon_rect, enabled);
+        ui.painter().text(
+            Pos2::new(rect.center().x, rect.bottom() - 7.5),
+            Align2::CENTER_CENTER,
+            lbl,
+            FontId::proportional(9.5),
+            label_color,
+        );
+    } else {
+        paint_glyph(ui.painter(), rect, enabled);
+    }
+    resp.on_hover_text(tooltip)
+}
+
+/// macOS: Logic Pro control-bar button (borderless, soft hover, lit when on).
+#[cfg(target_os = "macos")]
+#[allow(clippy::too_many_arguments)]
+fn toolbar_icon_btn(
+    ui: &mut egui::Ui,
+    size: Vec2,
+    label: Option<&str>,
+    enabled: bool,
+    active: bool,
+    surface: Color32,
+    active_fill: Color32,
+    active_stroke: Color32,
+    label_color: Color32,
+    tooltip: &str,
+    paint_glyph: impl FnOnce(&egui::Painter, Rect, bool),
+) -> egui::Response {
+    let actual_size = if let Some(lbl) = label {
+        let lw = ui
+            .painter()
+            .layout_no_wrap(lbl.to_string(), FontId::proportional(9.5), label_color)
+            .size()
+            .x;
+        Vec2::new(size.x.max((lw + 14.0).max(46.0)), size.y.max(38.0))
+    } else {
+        size
+    };
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(actual_size, sense);
+    // Logic Pro control-bar buttons: borderless glyphs that gain a soft rounded
+    // backing on hover, and a solid lit fill when a mode is switched on.
+    let fill = if !enabled {
+        Color32::TRANSPARENT
+    } else if active {
+        active_fill
+    } else if resp.is_pointer_button_down_on() {
+        dialogs::shade(surface, 14)
+    } else if resp.hovered() {
+        surface
+    } else {
+        Color32::TRANSPARENT
+    };
+    let _ = active_stroke;
+    ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
     if let Some(lbl) = label {
         let icon_rect = Rect::from_min_max(
             Pos2::new(rect.left(), rect.top() + 2.0),
@@ -3701,4 +4484,139 @@ fn fmt_mmss(ms: u64) -> String {
     let mins = total_secs / 60;
     let secs = total_secs % 60;
     format!("{mins:02}:{secs:02}")
+}
+
+/// macOS: SF Pro / SF Mono system fonts (read from the OS, never bundled).
+#[cfg(target_os = "macos")]
+fn register_mac_fonts(fonts: &mut egui::FontDefinitions) {
+    // Use the macOS system faces (SF Pro / SF Mono), as Logic Pro does. They are read
+    // from the OS at runtime, never bundled. Apple Symbols covers ⌘ ⇧ ⌥ ⌫ glyphs.
+    let font_dir = Path::new("/System/Library/Fonts");
+    let load = |file: &str| std::fs::read(font_dir.join(file)).ok();
+    let mut add = |name: &str, bytes: Vec<u8>, family: egui::FontFamily, front: bool| {
+        fonts
+            .font_data
+            .insert(name.to_string(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+        let list = fonts.families.entry(family).or_default();
+        if front {
+            list.insert(0, name.to_string());
+        } else {
+            list.push(name.to_string());
+        }
+    };
+    if let Some(bytes) = load("SFNS.ttf") {
+        add("sf_pro", bytes, egui::FontFamily::Proportional, true);
+    }
+    if let Some(bytes) = load("SFNSMono.ttf") {
+        add("sf_mono", bytes, egui::FontFamily::Monospace, true);
+    }
+    if let Some(bytes) = load("Apple Symbols.ttf") {
+        add("apple_symbols", bytes.clone(), egui::FontFamily::Proportional, false);
+        add("apple_symbols_mono", bytes, egui::FontFamily::Monospace, false);
+    }
+}
+
+/// Height of the transparent macOS title bar strip that hosts the traffic lights.
+#[cfg(target_os = "macos")]
+const MAC_TITLE_BAR_H: f32 = 28.0;
+
+#[cfg(target_os = "macos")]
+fn render_mac_title_bar(ctx: &Context, title: &str, bg: Color32, fg: Color32) {
+    egui::TopBottomPanel::top("rabit_title_bar")
+        .exact_height(MAC_TITLE_BAR_H)
+        .show_separator_line(false)
+        .frame(egui::Frame::new().fill(bg).inner_margin(egui::Margin::ZERO))
+        .show(ctx, |ui| {
+            let r = ui.max_rect();
+            let resp = ui.interact(r, ui.id().with("mac_titlebar_drag"), Sense::click_and_drag());
+            if resp.double_clicked() {
+                let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+            } else if resp.drag_started_by(egui::PointerButton::Primary) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+            // Leave room for the traffic lights on the left.
+            let clip = Rect::from_min_max(Pos2::new(r.left() + 80.0, r.top()), Pos2::new(r.right() - 12.0, r.bottom()));
+            ui.painter().with_clip_rect(clip).text(
+                r.center(),
+                Align2::CENTER_CENTER,
+                title,
+                FontId::proportional(13.0),
+                fg,
+            );
+        });
+}
+
+/// Converts a Windows-style shortcut hint ("Ctrl+Shift+S") to the platform's notation.
+pub fn sc(s: &str) -> String {
+    #[cfg(target_os = "macos")]
+    {
+        let special = match s {
+            "Ctrl+Y" => Some("⇧⌘Z"),
+            "Ctrl+#" => Some("⌘I"),
+            "F5" => Some("⇧⌘↩ or F5"),
+            "F6" => Some("⌘↩ or F6"),
+            "F8" => Some("⌘. or F8"),
+            _ => None,
+        };
+        if let Some(m) = special {
+            return m.to_string();
+        }
+        s.replace("Ctrl+Shift+", "⇧⌘")
+            .replace("Ctrl+MouseWheel", "⌘-scroll or pinch")
+            .replace("Ctrl+", "⌘")
+            .replace("Shift+", "⇧")
+            .replace("Alt+", "⌥")
+            .replace("BkSp", "⌫")
+            .replace("Backspace", "⌫")
+            .replace("⌘Up", "⌘↑")
+            .replace("⌘Down", "⌘↓")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        s.to_string()
+    }
+}
+
+/// Logic-style LCD: recessed display showing the bar and tempo.
+#[cfg(target_os = "macos")]
+#[allow(clippy::too_many_arguments)]
+fn lcd_display(
+    ui: &mut egui::Ui,
+    bar: usize,
+    bpm: u16,
+    showing_initial: bool,
+    tooltip: &str,
+    height: f32,
+    fill: Color32,
+    stroke: Color32,
+    text: Color32,
+    muted: Color32,
+) -> egui::Response {
+    let h = height.max(30.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(156.0, h), Sense::click());
+    let border = if resp.hovered() { dialogs::shade(stroke, 40) } else { stroke };
+    let p = ui.painter();
+    let lcd = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), h));
+    p.rect_filled(lcd, CornerRadius::same(7), dialogs::shade(fill, -6));
+    p.rect_stroke(lcd, CornerRadius::same(7), Stroke::new(1.0_f32, border), StrokeKind::Inside);
+    let split = lcd.left() + lcd.width() * 0.42;
+    p.vline(split, (lcd.top() + 6.0)..=(lcd.bottom() - 6.0), Stroke::new(1.0_f32, stroke));
+    let num_y = lcd.top() + h * 0.40;
+    let cap_y = lcd.bottom() - 7.5;
+    let num_font = FontId::proportional(16.0);
+    let cap_font = FontId::proportional(8.5);
+    let bar_x = (lcd.left() + split) * 0.5;
+    let tempo_x = (split + lcd.right()) * 0.5;
+    p.text(Pos2::new(bar_x, num_y), Align2::CENTER_CENTER, bar.to_string(), num_font.clone(), text);
+    p.text(Pos2::new(bar_x, cap_y), Align2::CENTER_CENTER, "BAR", cap_font.clone(), muted);
+    p.text(Pos2::new(tempo_x, num_y), Align2::CENTER_CENTER, bpm.to_string(), num_font, text);
+    p.text(
+        Pos2::new(tempo_x, cap_y),
+        Align2::CENTER_CENTER,
+        if showing_initial { "START TEMPO" } else { "TEMPO" },
+        cap_font,
+        muted,
+    );
+    resp.on_hover_text(tooltip)
 }
