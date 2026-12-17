@@ -1,9 +1,12 @@
 pub mod canvas;
 pub mod dialogs;
+#[cfg(target_os = "macos")]
+pub mod mac_menu;
+pub mod widgets;
 
 use crate::editor::{EditorState, FadeShape, MidiExistingPlacement, PastePrep, PlayWhileEditingMode};
 use crate::ipc::{bring_app_to_foreground, IpcCommand, IpcPrimaryHandle};
-use crate::midi::{MidiEngine, RSYNTH_PIPE_PORT_NAME};
+use crate::midi::{MidiEngine, BUILTIN_SYNTH_PORT_NAME};
 use crate::midi2tab::{
     convert_smf_to_song, inspect_smf_tracks, ConversionStatus, MidiImportSettings, MAX_RABIT_TRACKS,
 };
@@ -102,6 +105,8 @@ pub struct RabitApp {
     allow_close: bool,
     _ipc_handle: Option<IpcPrimaryHandle>,
     ipc_rx: Option<mpsc::Receiver<IpcCommand>>,
+    #[cfg(target_os = "macos")]
+    native_menu: Option<mac_menu::NativeMenu>,
 }
 
 impl RabitApp {
@@ -112,7 +117,7 @@ impl RabitApp {
     ) -> Self {
         let mut fonts = egui::FontDefinitions::default();
         egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
-        register_windows_emoji_fonts(&mut fonts);
+        register_platform_fonts(&mut fonts);
         cc.egui_ctx.set_fonts(fonts);
 
         let options = AppOptions::load();
@@ -147,6 +152,8 @@ impl RabitApp {
             logo_tex,
             _ipc_handle: ipc_handle,
             ipc_rx,
+            #[cfg(target_os = "macos")]
+            native_menu: Some(mac_menu::NativeMenu::install(&cc.egui_ctx)),
         };
 
         for p in cli_paths {
@@ -970,8 +977,10 @@ impl RabitApp {
                 self.playback_mode_all = None;
                 self.playback_start_pos = None;
                 self.was_playing = false;
-                if self.options.preferred_midi_port == RSYNTH_PIPE_PORT_NAME {
-                    self.dialog = ActiveDialog::RsynthNotDetected {
+                let preferred = self.options.preferred_midi_port.clone();
+                if !preferred.is_empty() && preferred != BUILTIN_SYNTH_PORT_NAME {
+                    self.dialog = ActiveDialog::MidiOutputUnavailable {
+                        port_name: preferred,
                         current_track_only,
                         start_plain,
                         preserve_start_pos,
@@ -1173,7 +1182,11 @@ impl RabitApp {
                 return;
             }
             if ctx.input(|i| i.key_pressed(Key::Z)) {
-                self.current_editor_mut().undo();
+                if shift {
+                    self.current_editor_mut().redo();
+                } else {
+                    self.current_editor_mut().undo();
+                }
                 return;
             }
             if ctx.input(|i| i.key_pressed(Key::Y)) {
@@ -2116,7 +2129,7 @@ impl RabitApp {
                     );
 
                     let close_mid = close_resp.middle_clicked();
-                    let close_clicked = close_resp.on_hover_text("Close tab (Ctrl+W)").clicked();
+                    let close_clicked = close_resp.on_hover_text(format!("Close tab ({})", sc("Ctrl+W"))).clicked();
                     if close_clicked || tab_resp.middle_clicked() || close_mid {
                         pending = TabBarAction::Close(idx);
                     } else if tab_resp.clicked() {
@@ -2186,6 +2199,9 @@ impl RabitApp {
 
 impl eframe::App for RabitApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        #[cfg(target_os = "macos")]
+        self.process_native_menu(ctx);
+
         if let Some(rx) = &self.ipc_rx {
             let mut incoming = Vec::new();
             while let Ok(cmd) = rx.try_recv() {
@@ -2262,6 +2278,7 @@ impl eframe::App for RabitApp {
         }
 
         let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        #[cfg(not(target_os = "macos"))]
         handle_borderless_window_resize(ctx, is_maximized);
 
         let doc_name = self.current_doc().display_name();
@@ -2275,13 +2292,31 @@ impl eframe::App for RabitApp {
         let border_c = ThemeColors::c(colors.chrome_border);
         let accent_c = ThemeColors::c(colors.accent);
         let icon_fg = ThemeColors::contrast_fg(colors.chrome_surface);
+        #[cfg_attr(target_os = "macos", allow(unused_variables))]
         let title_fg = ThemeColors::contrast_fg(colors.chrome_bg);
         let title_muted = ThemeColors::contrast_fg_muted(colors.chrome_bg);
         let text_fg = ThemeColors::c(colors.chrome_text);
         let disabled_fg = Color32::from_rgba_unmultiplied(icon_fg.r(), icon_fg.g(), icon_fg.b(), 72);
 
-        // Custom Integrated Windows Title Bar + Menu Bar
+        // macOS: native traffic lights over a seamless, Logic-style unified title bar.
+        #[cfg(target_os = "macos")]
+        {
+            let mac_title = {
+                let doc = self.current_doc();
+                if doc.editor.dirty {
+                    format!("{} — Edited", doc.base_name())
+                } else {
+                    doc.base_name()
+                }
+            };
+            render_mac_title_bar(ctx, &mac_title, bg_chrome, title_muted);
+            self.render_window_menu_strip(ctx, bg_chrome, surface);
+        }
+
+        // Custom Integrated Title Bar + Menu Bar (borderless window on other platforms)
+        #[cfg(not(target_os = "macos"))]
         let bar_h = 34.0_f32;
+        #[cfg(not(target_os = "macos"))]
         egui::TopBottomPanel::top("rabit_title_bar")
             .exact_height(bar_h)
             .frame(
@@ -2457,23 +2492,37 @@ impl eframe::App for RabitApp {
 
         // Studio Toolbar (compact icon-only or labeled when enabled in General options)
         let show_labels = self.options.display_toolbar_labels;
-        let btn_h = if show_labels { 38.0 } else { 24.0 };
+        let btn_h = if show_labels { 38.0 } else { 26.0 };
         let lbl_opt = |s: &'static str| show_labels.then_some(s);
         let accent_fg = ThemeColors::contrast_fg(colors.accent);
-        egui::TopBottomPanel::top("rabit_toolbar")
+        let capsule_fill = dialogs::shade(bg_chrome, -9);
+        let capsule_stroke = Stroke::new(1.0_f32, dialogs::shade(bg_chrome, -16));
+        let paint_capsule = |ui: &egui::Ui, idx: egui::layers::ShapeIdx, start_x: f32| {
+            let r = ui.min_rect();
+            let rect = Rect::from_min_max(
+                Pos2::new(start_x - 3.0, r.center().y - btn_h * 0.5 - 3.0),
+                Pos2::new(ui.cursor().min.x - ui.spacing().item_spacing.x + 3.0, r.center().y + btn_h * 0.5 + 3.0),
+            );
+            ui.painter().set(
+                idx,
+                egui::Shape::rect_filled(rect, CornerRadius::same(7), capsule_fill),
+            );
+            ui.painter().rect_stroke(rect, CornerRadius::same(7), capsule_stroke, StrokeKind::Inside);
+        };
+        let toolbar_resp = egui::TopBottomPanel::top("rabit_toolbar")
+            .show_separator_line(false)
             .frame(
                 egui::Frame::new()
                     .fill(bg_chrome)
-                    .stroke(Stroke::new(1.0_f32, border_c))
-                    .inner_margin(egui::Margin::symmetric(8, 4)),
+                    .inner_margin(egui::Margin::symmetric(12, 6)),
             )
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = if show_labels { 6.0 } else { 3.0 };
+                    ui.spacing_mut().item_spacing.x = if show_labels { 4.0 } else { 2.0 };
 
                     if toolbar_icon_btn(
                         ui,
-                        Vec2::new(26.0, btn_h),
+                        Vec2::new(30.0, btn_h),
                         lbl_opt("New"),
                         true,
                         false,
@@ -2481,7 +2530,7 @@ impl eframe::App for RabitApp {
                         accent_c,
                         border_c,
                         text_fg,
-                        "New Song (Ctrl+N)",
+                        &format!("New Song ({})", sc("Ctrl+N")),
                         |p, rect, _| {
                             p.text(
                                 rect.center(),
@@ -2504,7 +2553,7 @@ impl eframe::App for RabitApp {
                     let open_tint = Color32::from_rgb(0xEB, 0xE6, 0xA9);
                     if toolbar_icon_btn(
                         ui,
-                        Vec2::new(26.0, btn_h),
+                        Vec2::new(30.0, btn_h),
                         lbl_opt("Open"),
                         true,
                         false,
@@ -2512,7 +2561,7 @@ impl eframe::App for RabitApp {
                         accent_c,
                         border_c,
                         text_fg,
-                        "Open .tbt (Ctrl+O)",
+                        &format!("Open .tbt ({})", sc("Ctrl+O")),
                         |p, rect, _| {
                             paint_duotone_icon(
                                 p,
@@ -2532,7 +2581,7 @@ impl eframe::App for RabitApp {
                     let save_tint = Color32::from_rgb(0x54, 0x54, 0xE9);
                     if toolbar_icon_btn(
                         ui,
-                        Vec2::new(26.0, btn_h),
+                        Vec2::new(30.0, btn_h),
                         lbl_opt("Save"),
                         true,
                         false,
@@ -2540,7 +2589,7 @@ impl eframe::App for RabitApp {
                         accent_c,
                         border_c,
                         text_fg,
-                        "Save .tbt (Ctrl+S)",
+                        &format!("Save .tbt ({})", sc("Ctrl+S")),
                         |p, rect, _| {
                             paint_duotone_icon(
                                 p,
@@ -2557,11 +2606,11 @@ impl eframe::App for RabitApp {
                         self.save_tbt(false);
                     }
 
-                    ui.separator();
+                    ui.add_space(10.0);
 
                     if toolbar_icon_btn(
                         ui,
-                        Vec2::new(26.0, btn_h),
+                        Vec2::new(30.0, btn_h),
                         lbl_opt("Info"),
                         true,
                         false,
@@ -2586,12 +2635,12 @@ impl eframe::App for RabitApp {
                             ActiveDialog::TitleComments(self.current_editor().song.metadata.clone());
                     }
 
-                    ui.separator();
+                    ui.add_space(10.0);
 
                     let can_copy = self.current_editor().has_copyable_content();
                     if toolbar_icon_btn(
                         ui,
-                        Vec2::new(26.0, btn_h),
+                        Vec2::new(30.0, btn_h),
                         lbl_opt("Cut"),
                         can_copy,
                         false,
@@ -2599,7 +2648,7 @@ impl eframe::App for RabitApp {
                         accent_c,
                         border_c,
                         if can_copy { text_fg } else { disabled_fg },
-                        "Cut (Ctrl+X)",
+                        &format!("Cut ({})", sc("Ctrl+X")),
                         |p, rect, en| {
                             p.text(
                                 rect.center(),
@@ -2617,7 +2666,7 @@ impl eframe::App for RabitApp {
 
                     if toolbar_icon_btn(
                         ui,
-                        Vec2::new(26.0, btn_h),
+                        Vec2::new(30.0, btn_h),
                         lbl_opt("Copy"),
                         can_copy,
                         false,
@@ -2625,7 +2674,7 @@ impl eframe::App for RabitApp {
                         accent_c,
                         border_c,
                         if can_copy { text_fg } else { disabled_fg },
-                        "Copy (Ctrl+C)",
+                        &format!("Copy ({})", sc("Ctrl+C")),
                         |p, rect, en| {
                             p.text(
                                 rect.center(),
@@ -2644,7 +2693,7 @@ impl eframe::App for RabitApp {
                     let can_paste = self.current_editor().has_valid_clipboard();
                     if toolbar_icon_btn(
                         ui,
-                        Vec2::new(26.0, btn_h),
+                        Vec2::new(30.0, btn_h),
                         lbl_opt("Paste"),
                         can_paste,
                         false,
@@ -2652,7 +2701,7 @@ impl eframe::App for RabitApp {
                         accent_c,
                         border_c,
                         if can_paste { text_fg } else { disabled_fg },
-                        "Paste (Ctrl+V)",
+                        &format!("Paste ({})", sc("Ctrl+V")),
                         |p, rect, en| {
                             p.text(
                                 rect.center(),
@@ -2671,7 +2720,7 @@ impl eframe::App for RabitApp {
                     let can_undo = !self.current_editor().undo_stack.is_empty();
                     if toolbar_icon_btn(
                         ui,
-                        Vec2::new(26.0, btn_h),
+                        Vec2::new(30.0, btn_h),
                         lbl_opt("Undo"),
                         can_undo,
                         false,
@@ -2679,7 +2728,7 @@ impl eframe::App for RabitApp {
                         accent_c,
                         border_c,
                         if can_undo { text_fg } else { disabled_fg },
-                        "Undo (Ctrl+Z)",
+                        &format!("Undo ({})", sc("Ctrl+Z")),
                         |p, rect, en| {
                             p.text(
                                 rect.center(),
@@ -2698,7 +2747,7 @@ impl eframe::App for RabitApp {
                     let can_redo = !self.current_editor().redo_stack.is_empty();
                     if toolbar_icon_btn(
                         ui,
-                        Vec2::new(26.0, btn_h),
+                        Vec2::new(30.0, btn_h),
                         lbl_opt("Redo"),
                         can_redo,
                         false,
@@ -2706,7 +2755,7 @@ impl eframe::App for RabitApp {
                         accent_c,
                         border_c,
                         if can_redo { text_fg } else { disabled_fg },
-                        "Redo (Ctrl+Y)",
+                        &format!("Redo ({})", sc("Ctrl+Y")),
                         |p, rect, en| {
                             p.text(
                                 rect.center(),
@@ -2722,17 +2771,24 @@ impl eframe::App for RabitApp {
                         self.current_editor_mut().redo();
                     }
 
-                    ui.separator();
+                    // Logic-style: centre the transport / LCD / mode group in the control bar.
+                    let center_w_id = egui::Id::new("rabit_toolbar_center_w");
+                    let center_w: f32 = ui.ctx().data(|d| d.get_temp(center_w_id)).unwrap_or(0.0);
+                    let ideal_x = ui.max_rect().center().x - center_w * 0.5;
+                    ui.add_space((ideal_x - ui.cursor().min.x).max(18.0));
+                    let center_start_x = ui.cursor().min.x;
 
-                    let green_play = Color32::from_rgb(0x22, 0xC5, 0x5E);
-                    let green_active_bg = Color32::from_rgba_unmultiplied(0x22, 0xC5, 0x5E, 42);
+                    let transport_bg = ui.painter().add(egui::Shape::Noop);
+                    let transport_x = ui.cursor().min.x;
+                    let green_play = Color32::from_rgb(0x30, 0xD1, 0x58);
+                    let green_active_bg = Color32::from_rgba_unmultiplied(0x30, 0xD1, 0x58, 48);
                     let active_is_playing =
                         playback.is_playing && Some(self.current_doc().id) == self.playback_tab_id;
                     let play_track_active =
                         active_is_playing && self.playback_mode_all == Some(false);
                     if toolbar_icon_btn(
                         ui,
-                        Vec2::new(26.0, btn_h),
+                        Vec2::new(30.0, btn_h),
                         lbl_opt("Play"),
                         true,
                         play_track_active,
@@ -2740,14 +2796,14 @@ impl eframe::App for RabitApp {
                         green_active_bg,
                         green_play,
                         text_fg,
-                        "Play Current Track (F5)",
+                        &format!("Play Current Track ({})", sc("F5")),
                         |p, rect, _| {
                             p.text(
                                 rect.center(),
                                 Align2::CENTER_CENTER,
                                 icon::PLAY,
                                 FontId::proportional(15.0),
-                                green_play,
+                                if play_track_active { green_play } else { icon_fg },
                             );
                         },
                     )
@@ -2760,7 +2816,7 @@ impl eframe::App for RabitApp {
                         active_is_playing && self.playback_mode_all == Some(true);
                     if toolbar_icon_btn(
                         ui,
-                        Vec2::new(32.0, btn_h),
+                        Vec2::new(36.0, btn_h),
                         lbl_opt("Play All"),
                         true,
                         play_all_active,
@@ -2768,22 +2824,23 @@ impl eframe::App for RabitApp {
                         green_active_bg,
                         green_play,
                         text_fg,
-                        "Play All Tracks (F6)",
+                        &format!("Play All Tracks ({})", sc("F6")),
                         |p, rect, _| {
                             let c = rect.center();
+                            let col = if play_all_active { green_play } else { icon_fg };
                             p.text(
                                 Pos2::new(c.x - 4.0, c.y),
                                 Align2::CENTER_CENTER,
                                 icon::PLAY,
                                 FontId::proportional(13.5),
-                                green_play,
+                                col,
                             );
                             p.text(
                                 Pos2::new(c.x + 4.0, c.y),
                                 Align2::CENTER_CENTER,
                                 icon::PLAY,
                                 FontId::proportional(13.5),
-                                green_play,
+                                col,
                             );
                         },
                     )
@@ -2792,10 +2849,9 @@ impl eframe::App for RabitApp {
                         self.start_play(false);
                     }
 
-                    let red_stop = Color32::from_rgb(0xEF, 0x44, 0x44);
                     if toolbar_icon_btn(
                         ui,
-                        Vec2::new(26.0, btn_h),
+                        Vec2::new(30.0, btn_h),
                         lbl_opt("Stop"),
                         playback.is_playing,
                         false,
@@ -2803,14 +2859,14 @@ impl eframe::App for RabitApp {
                         accent_c,
                         border_c,
                         if playback.is_playing { text_fg } else { disabled_fg },
-                        "Stop Playback (F8)",
+                        &format!("Stop Playback ({})", sc("F8")),
                         |p, rect, en| {
                             p.text(
                                 rect.center(),
                                 Align2::CENTER_CENTER,
                                 icon::STOP,
                                 FontId::proportional(15.0),
-                                if en { red_stop } else { disabled_fg },
+                                if en { icon_fg } else { disabled_fg },
                             );
                         },
                     )
@@ -2818,8 +2874,173 @@ impl eframe::App for RabitApp {
                     {
                         self.stop_playback_now(true);
                     }
+                    paint_capsule(ui, transport_bg, transport_x);
+                    ui.add_space(10.0);
 
-                    ui.separator();
+                    let cur_bpm = if active_is_playing {
+                        playback.current_bpm.clamp(30, 500)
+                    } else {
+                        let ed = self.current_editor();
+                        let exact_plain = ed
+                            .current_track()
+                            .map_or(0.0, |t| t.track_space_to_plain_exact(ed.cursor.space_idx));
+                        ed.song
+                            .tempo_at_cursor(exact_plain, ed.ignore_repeats_on_playback)
+                    };
+                    let init_bpm = self.current_editor().song.initial_tempo.clamp(30, 500);
+                    let disp_bpm = if self.toolbar_show_initial_tempo {
+                        init_bpm
+                    } else {
+                        cur_bpm
+                    };
+                    let tempo_tip = if self.toolbar_show_initial_tempo {
+                        format!(
+                            "Song Original Tempo: {init_bpm} BPM (Current: {cur_bpm} BPM)\nLeft-click: Tempo & Tap Tempo...\nRight-click: switch to current tempo"
+                        )
+                    } else {
+                        format!(
+                            "Current Tempo: {cur_bpm} BPM (Song Start: {init_bpm} BPM)\nLeft-click: Tempo & Tap Tempo...\nRight-click: switch to song original tempo"
+                        )
+                    };
+                    let lcd_bar = if active_is_playing {
+                        playback.current_bar
+                    } else {
+                        let ed = self.current_editor();
+                        let exact_plain = ed
+                            .current_track()
+                            .map_or(0.0, |t| t.track_space_to_plain_exact(ed.cursor.space_idx));
+                        ed.song
+                            .bar_number_for_plain((exact_plain + 1e-6).floor() as usize)
+                    };
+                    let tempo_resp = lcd_display(
+                        ui,
+                        lcd_bar,
+                        disp_bpm,
+                        self.toolbar_show_initial_tempo,
+                        &tempo_tip,
+                        btn_h,
+                        capsule_fill,
+                        capsule_stroke.color,
+                        text_fg,
+                        title_muted,
+                    );
+                    ui.add_space(10.0);
+                    let modes_bg = ui.painter().add(egui::Shape::Noop);
+                    let modes_x = ui.cursor().min.x;
+                    if tempo_resp.secondary_clicked() {
+                        self.toolbar_show_initial_tempo = !self.toolbar_show_initial_tempo;
+                    } else if tempo_resp.clicked() {
+                        let at_song_start = self.current_editor().cursor.space_idx == 0;
+                        self.dialog = ActiveDialog::Tempo {
+                            bpm: disp_bpm.clamp(30, 500),
+                            apply_initial: self.toolbar_show_initial_tempo || at_song_start,
+                            last_tap: None,
+                            tap_intervals: Vec::new(),
+                        };
+                    }
+
+                    let metro_on = self.options.metronome_enabled;
+                    let metro_tip = if metro_on {
+                        "Metronome: On (click to mute)"
+                    } else {
+                        "Metronome: Off (click to enable)"
+                    };
+                    if toolbar_icon_btn(
+                        ui,
+                        Vec2::new(30.0, btn_h),
+                        lbl_opt("Met."),
+                        true,
+                        metro_on,
+                        surface,
+                        accent_c,
+                        accent_c,
+                        if metro_on { accent_fg } else { text_fg },
+                        metro_tip,
+                        |p, rect, _| {
+                            let col = if metro_on { accent_fg } else { icon_fg };
+                            p.text(
+                                rect.center(),
+                                Align2::CENTER_CENTER,
+                                icon::METRONOME,
+                                FontId::proportional(15.0),
+                                col,
+                            );
+                        },
+                    )
+                    .clicked()
+                    {
+                        self.toggle_metronome();
+                    }
+
+                    let rewind_on = self.options.rewind_on_stop;
+                    let rewind_tip = if rewind_on {
+                        "Rewind on Stop: On (cursor returns to playback start)"
+                    } else {
+                        "Rewind on Stop: Off (cursor stays at stopped position)"
+                    };
+                    if toolbar_icon_btn(
+                        ui,
+                        Vec2::new(30.0, btn_h),
+                        lbl_opt("Return"),
+                        true,
+                        rewind_on,
+                        surface,
+                        accent_c,
+                        accent_c,
+                        if rewind_on { accent_fg } else { text_fg },
+                        rewind_tip,
+                        |p, rect, _| {
+                            let col = if rewind_on { accent_fg } else { icon_fg };
+                            p.text(
+                                rect.center(),
+                                Align2::CENTER_CENTER,
+                                icon::SKIP_BACK,
+                                FontId::proportional(15.0),
+                                col,
+                            );
+                        },
+                    )
+                    .clicked()
+                    {
+                        self.options.rewind_on_stop = !self.options.rewind_on_stop;
+                        self.options.save();
+                    }
+
+                    let play_repeats = !self.current_editor().ignore_repeats_on_playback;
+                    let cycle_yellow = Color32::from_rgb(0xF2, 0xC1, 0x4E);
+                    let cycle_fg = Color32::from_rgb(0x1E, 0x1A, 0x10);
+                    let rep_tip = if play_repeats {
+                        "Playing repeats"
+                    } else {
+                        "Ignoring repeats"
+                    };
+                    if toolbar_icon_btn(
+                        ui,
+                        Vec2::new(30.0, btn_h),
+                        lbl_opt("Repeat"),
+                        true,
+                        play_repeats,
+                        surface,
+                        cycle_yellow,
+                        cycle_yellow,
+                        if play_repeats { cycle_fg } else { text_fg },
+                        rep_tip,
+                        |p, rect, _| {
+                            let col = if play_repeats { cycle_fg } else { icon_fg };
+                            p.text(
+                                rect.center(),
+                                Align2::CENTER_CENTER,
+                                icon::ARROWS_COUNTER_CLOCKWISE,
+                                FontId::proportional(15.0),
+                                col,
+                            );
+                        },
+                    )
+                    .clicked()
+                    {
+                        let ed = self.current_editor_mut();
+                        ed.ignore_repeats_on_playback = !ed.ignore_repeats_on_playback;
+                    }
 
                     let preview_mode = self.current_editor().play_while_editing;
                     let preview_on = !matches!(preview_mode, PlayWhileEditingMode::Off);
@@ -2834,7 +3055,7 @@ impl eframe::App for RabitApp {
                     };
                     let preview_resp = toolbar_icon_btn(
                         ui,
-                        Vec2::new(26.0, btn_h),
+                        Vec2::new(30.0, btn_h),
                         lbl_opt("Preview"),
                         true,
                         preview_on,
@@ -2905,183 +3126,20 @@ impl eframe::App for RabitApp {
                             }
                         },
                     );
+                    paint_capsule(ui, modes_bg, modes_x);
 
-                    ui.separator();
-
-                    let cur_bpm = if active_is_playing {
-                        playback.current_bpm.clamp(30, 500)
-                    } else {
-                        let ed = self.current_editor();
-                        let exact_plain = ed
-                            .current_track()
-                            .map_or(0.0, |t| t.track_space_to_plain_exact(ed.cursor.space_idx));
-                        ed.song
-                            .tempo_at_cursor(exact_plain, ed.ignore_repeats_on_playback)
-                    };
-                    let init_bpm = self.current_editor().song.initial_tempo.clamp(30, 500);
-                    let disp_bpm = if self.toolbar_show_initial_tempo {
-                        init_bpm
-                    } else {
-                        cur_bpm
-                    };
-                    let tempo_tip = if self.toolbar_show_initial_tempo {
-                        format!(
-                            "Song Original Tempo: {init_bpm} BPM (Current: {cur_bpm} BPM)\nLeft-click: Tempo & Tap Tempo...\nRight-click: switch to current tempo"
-                        )
-                    } else {
-                        format!(
-                            "Current Tempo: {cur_bpm} BPM (Song Start: {init_bpm} BPM)\nLeft-click: Tempo & Tap Tempo...\nRight-click: switch to song original tempo"
-                        )
-                    };
-                    let tempo_resp = if show_labels {
-                        toolbar_icon_btn(
-                            ui,
-                            Vec2::new(62.0, btn_h),
-                            Some("Tempo"),
-                            true,
-                            false,
-                            surface,
-                            accent_c,
-                            border_c,
-                            text_fg,
-                            &tempo_tip,
-                            |p, rect, _| {
-                                p.text(
-                                    rect.center(),
-                                    Align2::CENTER_CENTER,
-                                    format!("{disp_bpm} BPM"),
-                                    FontId::proportional(11.5),
-                                    text_fg,
-                                );
-                            },
-                        )
-                    } else {
-                        ui.add(
-                            egui::Button::new(
-                                egui::RichText::new(format!("{disp_bpm} BPM"))
-                                    .size(12.0)
-                                    .strong()
-                                    .color(text_fg),
-                            )
-                            .fill(surface)
-                            .min_size(Vec2::new(62.0, 24.0)),
-                        )
-                        .on_hover_text(&tempo_tip)
-                    };
-                    if tempo_resp.secondary_clicked() {
-                        self.toolbar_show_initial_tempo = !self.toolbar_show_initial_tempo;
-                    } else if tempo_resp.clicked() {
-                        let at_song_start = self.current_editor().cursor.space_idx == 0;
-                        self.dialog = ActiveDialog::Tempo {
-                            bpm: disp_bpm.clamp(30, 500),
-                            apply_initial: self.toolbar_show_initial_tempo || at_song_start,
-                            last_tap: None,
-                            tap_intervals: Vec::new(),
-                        };
-                    }
-
-                    let metro_on = self.options.metronome_enabled;
-                    let metro_tip = if metro_on {
-                        "Metronome: On (click to mute)"
-                    } else {
-                        "Metronome: Off (click to enable)"
-                    };
-                    if toolbar_icon_btn(
-                        ui,
-                        Vec2::new(26.0, btn_h),
-                        lbl_opt("Met."),
-                        true,
-                        metro_on,
-                        surface,
-                        accent_c,
-                        accent_c,
-                        if metro_on { accent_fg } else { text_fg },
-                        metro_tip,
-                        |p, rect, _| {
-                            let col = if metro_on { accent_fg } else { icon_fg };
-                            p.text(
-                                rect.center(),
-                                Align2::CENTER_CENTER,
-                                icon::METRONOME,
-                                FontId::proportional(15.0),
-                                col,
-                            );
-                        },
-                    )
-                    .clicked()
-                    {
-                        self.toggle_metronome();
-                    }
-
-                    let rewind_on = self.options.rewind_on_stop;
-                    let rewind_tip = if rewind_on {
-                        "Rewind on Stop: On (cursor returns to playback start)"
-                    } else {
-                        "Rewind on Stop: Off (cursor stays at stopped position)"
-                    };
-                    if toolbar_icon_btn(
-                        ui,
-                        Vec2::new(26.0, btn_h),
-                        lbl_opt("Return"),
-                        true,
-                        rewind_on,
-                        surface,
-                        accent_c,
-                        accent_c,
-                        if rewind_on { accent_fg } else { text_fg },
-                        rewind_tip,
-                        |p, rect, _| {
-                            let col = if rewind_on { accent_fg } else { icon_fg };
-                            p.text(
-                                rect.center(),
-                                Align2::CENTER_CENTER,
-                                icon::SKIP_BACK,
-                                FontId::proportional(15.0),
-                                col,
-                            );
-                        },
-                    )
-                    .clicked()
-                    {
-                        self.options.rewind_on_stop = !self.options.rewind_on_stop;
-                        self.options.save();
-                    }
-
-                    let play_repeats = !self.current_editor().ignore_repeats_on_playback;
-                    let rep_tip = if play_repeats {
-                        "Playing repeats"
-                    } else {
-                        "Ignoring repeats"
-                    };
-                    if toolbar_icon_btn(
-                        ui,
-                        Vec2::new(26.0, btn_h),
-                        lbl_opt("Repeat"),
-                        true,
-                        play_repeats,
-                        surface,
-                        accent_c,
-                        accent_c,
-                        if play_repeats { accent_fg } else { text_fg },
-                        rep_tip,
-                        |p, rect, _| {
-                            let col = if play_repeats { accent_fg } else { icon_fg };
-                            p.text(
-                                rect.center(),
-                                Align2::CENTER_CENTER,
-                                icon::ARROWS_COUNTER_CLOCKWISE,
-                                FontId::proportional(15.0),
-                                col,
-                            );
-                        },
-                    )
-                    .clicked()
-                    {
-                        let ed = self.current_editor_mut();
-                        ed.ignore_repeats_on_playback = !ed.ignore_repeats_on_playback;
+                    let measured = ui.min_rect().right() - center_start_x;
+                    if (measured - center_w).abs() > 0.5 {
+                        ui.ctx().data_mut(|d| d.insert_temp(center_w_id, measured));
+                        ui.ctx().request_repaint();
                     }
                 });
             });
+        ctx.layer_painter(egui::LayerId::background()).hline(
+            toolbar_resp.response.rect.x_range(),
+            toolbar_resp.response.rect.bottom() - 0.5,
+            Stroke::new(1.0_f32, border_c),
+        );
 
         // Second top row: smoothly animated Multi-Tab Bar (only visible when tabs.len() > 1)
         self.render_tab_bar(
@@ -3137,7 +3195,7 @@ impl eframe::App for RabitApp {
                             )
                             .sense(Sense::click()),
                         )
-                        .on_hover_text("Time at Cursor / Song Duration (Ctrl+#)");
+                        .on_hover_text(format!("Time at Cursor / Song Duration ({})", sc("Ctrl+#")));
                     if time_resp.clicked() {
                         open_time_dialog = true;
                     }
@@ -3368,7 +3426,7 @@ impl eframe::App for RabitApp {
             } => {
                 self.create_new_song_tab(spaces_per_bar, num_bars, tempo);
             }
-            DialogAction::SwitchFromRsynthToDefault {
+            DialogAction::SwitchToDefaultMidiOutput {
                 play_after,
                 current_track_only,
                 start_plain,
@@ -3395,7 +3453,7 @@ impl eframe::App for RabitApp {
             }
         }
 
-        if !is_maximized {
+        if !is_maximized && !cfg!(target_os = "macos") {
             let fg_painter = ctx.layer_painter(egui::LayerId::new(
                 egui::Order::Foreground,
                 egui::Id::new("rabit_outer_border"),
@@ -3415,7 +3473,35 @@ impl eframe::App for RabitApp {
     }
 }
 
-fn register_windows_emoji_fonts(fonts: &mut egui::FontDefinitions) {
+fn register_platform_fonts(fonts: &mut egui::FontDefinitions) {
+    #[cfg(target_os = "macos")]
+    {
+        // Use the macOS system faces (SF Pro / SF Mono), as Logic Pro does. They are read
+        // from the OS at runtime, never bundled. Apple Symbols covers ⌘ ⇧ ⌥ ⌫ glyphs.
+        let font_dir = Path::new("/System/Library/Fonts");
+        let load = |file: &str| std::fs::read(font_dir.join(file)).ok();
+        let mut add = |name: &str, bytes: Vec<u8>, family: egui::FontFamily, front: bool| {
+            fonts
+                .font_data
+                .insert(name.to_string(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+            let list = fonts.families.entry(family).or_default();
+            if front {
+                list.insert(0, name.to_string());
+            } else {
+                list.push(name.to_string());
+            }
+        };
+        if let Some(bytes) = load("SFNS.ttf") {
+            add("sf_pro", bytes, egui::FontFamily::Proportional, true);
+        }
+        if let Some(bytes) = load("SFNSMono.ttf") {
+            add("sf_mono", bytes, egui::FontFamily::Monospace, true);
+        }
+        if let Some(bytes) = load("Apple Symbols.ttf") {
+            add("apple_symbols", bytes.clone(), egui::FontFamily::Proportional, false);
+            add("apple_symbols_mono", bytes, egui::FontFamily::Monospace, false);
+        }
+    }
     #[cfg(target_os = "windows")]
     {
         let win_dir = std::env::var_os("WINDIR")
@@ -3440,9 +3526,71 @@ fn register_windows_emoji_fonts(fonts: &mut egui::FontDefinitions) {
             }
         }
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = fonts;
+    }
+}
+
+/// Height of the transparent macOS title bar strip that hosts the traffic lights.
+#[cfg(target_os = "macos")]
+const MAC_TITLE_BAR_H: f32 = 28.0;
+
+#[cfg(target_os = "macos")]
+fn render_mac_title_bar(ctx: &Context, title: &str, bg: Color32, fg: Color32) {
+    egui::TopBottomPanel::top("rabit_title_bar")
+        .exact_height(MAC_TITLE_BAR_H)
+        .show_separator_line(false)
+        .frame(egui::Frame::new().fill(bg).inner_margin(egui::Margin::ZERO))
+        .show(ctx, |ui| {
+            let r = ui.max_rect();
+            let resp = ui.interact(r, ui.id().with("mac_titlebar_drag"), Sense::click_and_drag());
+            if resp.double_clicked() {
+                let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+            } else if resp.drag_started_by(egui::PointerButton::Primary) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+            // Leave room for the traffic lights on the left.
+            let clip = Rect::from_min_max(Pos2::new(r.left() + 80.0, r.top()), Pos2::new(r.right() - 12.0, r.bottom()));
+            ui.painter().with_clip_rect(clip).text(
+                r.center(),
+                Align2::CENTER_CENTER,
+                title,
+                FontId::proportional(13.0),
+                fg,
+            );
+        });
+}
+
+/// Converts a Windows-style shortcut hint ("Ctrl+Shift+S") to the platform's notation.
+pub fn sc(s: &str) -> String {
+    #[cfg(target_os = "macos")]
+    {
+        let special = match s {
+            "Ctrl+Y" => Some("⇧⌘Z"),
+            "Ctrl+#" => Some("⌘I"),
+            "F5" => Some("⇧⌘↩ or F5"),
+            "F6" => Some("⌘↩ or F6"),
+            "F8" => Some("⌘. or F8"),
+            _ => None,
+        };
+        if let Some(m) = special {
+            return m.to_string();
+        }
+        s.replace("Ctrl+Shift+", "⇧⌘")
+            .replace("Ctrl+MouseWheel", "⌘-scroll or pinch")
+            .replace("Ctrl+", "⌘")
+            .replace("Shift+", "⇧")
+            .replace("Alt+", "⌥")
+            .replace("BkSp", "⌫")
+            .replace("Backspace", "⌫")
+            .replace("⌘Up", "⌘↑")
+            .replace("⌘Down", "⌘↓")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        s.to_string()
     }
 }
 
@@ -3530,30 +3678,21 @@ fn toolbar_icon_btn(
     };
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(actual_size, sense);
+    // Logic Pro control-bar buttons: borderless glyphs that gain a soft rounded
+    // backing on hover, and a solid lit fill when a mode is switched on.
     let fill = if !enabled {
-        Color32::from_rgba_unmultiplied(surface.r(), surface.g(), surface.b(), 140)
+        Color32::TRANSPARENT
     } else if active {
         active_fill
     } else if resp.is_pointer_button_down_on() {
-        active_fill
+        dialogs::shade(surface, 14)
     } else if resp.hovered() {
-        Color32::from_rgb(
-            surface.r().saturating_add(18),
-            surface.g().saturating_add(18),
-            surface.b().saturating_add(18),
-        )
-    } else {
         surface
+    } else {
+        Color32::TRANSPARENT
     };
-    ui.painter().rect_filled(rect, CornerRadius::same(4), fill);
-    if active && enabled {
-        ui.painter().rect_stroke(
-            rect,
-            CornerRadius::same(4),
-            Stroke::new(1.0_f32, active_stroke),
-            StrokeKind::Inside,
-        );
-    }
+    let _ = active_stroke;
+    ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
     if let Some(lbl) = label {
         let icon_rect = Rect::from_min_max(
             Pos2::new(rect.left(), rect.top() + 2.0),
@@ -3570,6 +3709,48 @@ fn toolbar_icon_btn(
     } else {
         paint_glyph(ui.painter(), rect, enabled);
     }
+    resp.on_hover_text(tooltip)
+}
+
+/// Logic-style LCD: recessed display showing the bar and tempo.
+#[allow(clippy::too_many_arguments)]
+fn lcd_display(
+    ui: &mut egui::Ui,
+    bar: usize,
+    bpm: u16,
+    showing_initial: bool,
+    tooltip: &str,
+    height: f32,
+    fill: Color32,
+    stroke: Color32,
+    text: Color32,
+    muted: Color32,
+) -> egui::Response {
+    let h = height.max(30.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(156.0, h), Sense::click());
+    let border = if resp.hovered() { dialogs::shade(stroke, 40) } else { stroke };
+    let p = ui.painter();
+    let lcd = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), h));
+    p.rect_filled(lcd, CornerRadius::same(7), dialogs::shade(fill, -6));
+    p.rect_stroke(lcd, CornerRadius::same(7), Stroke::new(1.0_f32, border), StrokeKind::Inside);
+    let split = lcd.left() + lcd.width() * 0.42;
+    p.vline(split, (lcd.top() + 6.0)..=(lcd.bottom() - 6.0), Stroke::new(1.0_f32, stroke));
+    let num_y = lcd.top() + h * 0.40;
+    let cap_y = lcd.bottom() - 7.5;
+    let num_font = FontId::proportional(16.0);
+    let cap_font = FontId::proportional(8.5);
+    let bar_x = (lcd.left() + split) * 0.5;
+    let tempo_x = (split + lcd.right()) * 0.5;
+    p.text(Pos2::new(bar_x, num_y), Align2::CENTER_CENTER, bar.to_string(), num_font.clone(), text);
+    p.text(Pos2::new(bar_x, cap_y), Align2::CENTER_CENTER, "BAR", cap_font.clone(), muted);
+    p.text(Pos2::new(tempo_x, num_y), Align2::CENTER_CENTER, bpm.to_string(), num_font, text);
+    p.text(
+        Pos2::new(tempo_x, cap_y),
+        Align2::CENTER_CENTER,
+        if showing_initial { "START TEMPO" } else { "TEMPO" },
+        cap_font,
+        muted,
+    );
     resp.on_hover_text(tooltip)
 }
 

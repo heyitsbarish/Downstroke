@@ -521,7 +521,7 @@
       <li><a class="nav-link nav-sub" href="#track-effects">Unified Track Effects</a></li>
       <li><a class="nav-link nav-sub" href="#fade-slide">Fade/Slide &amp; Clear Submenu</a></li>
       <li><a class="nav-link" href="#tracks-tunings">6. Tracks, Tunings &amp; Drums</a></li>
-      <li><a class="nav-link" href="#playback-rsynth">7. Playback, Metronome &amp; rSynth</a></li>
+      <li><a class="nav-link" href="#playback">7. Playback, Metronome &amp; MIDI Output</a></li>
       <li><a class="nav-link" href="#options-files">8. Options, Themes &amp; Files</a></li>
       <li><a class="nav-link" href="#shortcuts-reference">9. Complete Shortcut Reference</a></li>
     </ul>
@@ -531,16 +531,16 @@
     <div class="hero">
       <h2>Rabit — Complete User Manual</h2>
       <p>
-        Rabit is a native Windows guitar tablature editor and MIDI playback studio designed for full
+        Rabit is a native macOS (Apple Silicon) guitar tablature editor and MIDI playback studio designed for full
         <strong>TabIt (<code>.tbt</code>)</strong> compatibility, streamlined keyboard-driven entry,
-        multi-document tabs, and low-latency MIDI streaming to hardware synths or <strong>rSynth</strong>.
+        multi-document tabs, and built-in General MIDI playback or low-latency streaming to any CoreMIDI destination.
       </p>
       <div class="pill-row">
         <span class="pill">TabIt .tbt Read/Write</span>
         <span class="pill">Multi-Tab Workspace</span>
         <span class="pill">Fade/Slide Controller Curves</span>
         <span class="pill">Alternate-Time Regions</span>
-        <span class="pill">rSynth Direct Link</span>
+        <span class="pill">Built-in Apple DLS Synth</span>
         <span class="pill">Shareable JSON Themes</span>
       </div>
     </div>
@@ -564,11 +564,11 @@
           </p>
         </div>
         <div class="card">
-          <h4>Borderless Studio Window</h4>
+          <h4>Native Mac Window &amp; Menu Bar</h4>
           <p>
-            Rabit integrates the Windows title bar, application menus, and window controls into one compact top strip:
-            drag the <strong>Rabit</strong> logo or empty center gap to move the window, double-click to maximize or restore,
-            and drag any window edge or corner to resize.
+            Rabit uses a unified, Logic Pro&ndash;style window: the traffic-light buttons sit in a slim title strip above the
+            control bar, and every command lives in the macOS menu bar (<strong>Rabit, File, Edit, Song, Track, Transport, View, Window, Help</strong>)
+            with standard &#8984; key equivalents. Full screen, window tiling, Hide (&#8984;H) and Minimize (&#8984;M) all behave as in any Mac app.
           </p>
         </div>
       </div>
@@ -594,7 +594,7 @@
           <tr><th>Control</th><th>Purpose</th></tr>
         </thead>
         <tbody>
-          <tr><td><strong>New / Open / Save</strong></td><td>Create a blank song (<kbd>Ctrl</kbd>+<kbd>N</kbd>), open a <code>.tbt</code> file (<kbd>Ctrl</kbd>+<kbd>O</kbd>), or save (<kbd>Ctrl</kbd>+<kbd>S</kbd>).</td></tr>
+          <tr><td><strong>New / Open / Save</strong></td><td>Create a blank song (<kbd>&#8984;</kbd>+<kbd>N</kbd>), open a <code>.tbt</code> file (<kbd>&#8984;</kbd>+<kbd>O</kbd>), or save (<kbd>&#8984;</kbd>+<kbd>S</kbd>).</td></tr>
           <tr><td><strong>Title &amp; Comments</strong></td><td>Edit song Title, Artist, Album, Transcribed By, and multiline Comments.</td></tr>
           <tr><td><strong>Cut / Copy / Paste / Undo / Redo</strong></td><td>Standard clipboard and history actions; buttons dim automatically when nothing is available.</td></tr>
           <tr><td><strong>Play / Play All / Stop</strong></td><td>Start playback on the active track (<kbd>F5</kbd>), all tracks (<kbd>F6</kbd>), or stop (<kbd>F8</kbd>).</td></tr>
@@ -616,7 +616,7 @@
       <ul>
         <li><strong>Track Emoji &amp; Dirty Indicator:</strong> Each tab displays its first track's instrument emoji and filename (or song title), appending <code>*</code> when unsaved edits exist. Long tab titles fade cleanly at the right edge instead of clipping abruptly.</li>
         <li><strong>Reordering &amp; Overflow:</strong> Drag any tab horizontally to reorder your open set. When many tabs are open, left/right <code>&lt;</code> <code>&gt;</code> scroll arrows appear automatically, and mouse-wheel scrolling over the tab strip scrolls sideways.</li>
-        <li><strong>Closing &amp; Keyboard Cycling:</strong> Click a tab's <code>&times;</code> button, middle-click anywhere on the tab, press <kbd>Ctrl</kbd>+<kbd>W</kbd>, or right-click for <strong>Close</strong> / <strong>Close Other Tabs</strong>. Cycle tabs with <kbd>Ctrl</kbd>+<kbd>Tab</kbd> and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Tab</kbd>.</li>
+        <li><strong>Closing &amp; Keyboard Cycling:</strong> Click a tab's <code>&times;</code> button, middle-click anywhere on the tab, press <kbd>&#8984;</kbd>+<kbd>W</kbd>, or right-click for <strong>Close</strong> / <strong>Close Other Tabs</strong>. Cycle tabs with <kbd>&#8963;</kbd>+<kbd>Tab</kbd> and <kbd>&#8984;</kbd>+<kbd>&#8679;</kbd>+<kbd>Tab</kbd>.</li>
         <li><strong>Save All &amp; Safe Exit Prompts:</strong> When multiple tabs are open, <strong>File &rarr; Save All...</strong> saves every modified tab cleanly. Closing a modified tab or quitting Rabit with unsaved tabs walks through each dirty document so work is never lost accidentally.</li>
       </ul>
 
@@ -629,10 +629,10 @@
         <figcaption>Figure 2 — Multiple open songs in the Rabit tab bar with instrument badges and independent per-tab scroll positions.</figcaption>
       </figure>
 
-      <h3 id="single-instance">Windows Single-Instance Launching</h3>
+      <h3 id="single-instance">Opening Songs from Finder</h3>
       <p>
-        Rabit runs as a single desktop instance on Windows using a named mutex and local IPC pipe (<code>\\.\pipe\rabit-ipc</code>).
-        Double-clicking another <code>.tbt</code> file in Windows Explorer or running <code>rabit.exe song.tbt</code> forwards the path to your already-running Rabit window, restores/focuses it, and opens the song in a new tab.
+        Rabit registers itself as the editor for <code>.tbt</code> files. Double-clicking a song in Finder, dropping it on the Dock icon, or using <strong>Open With &rarr; Rabit</strong>
+        opens it in the running Rabit window as a new tab (macOS keeps a single instance of the app).
         If that exact file path is already open in a tab, Rabit switches straight to it and highlights the tab briefly instead of loading a duplicate copy.
       </p>
     </section>
@@ -651,13 +651,13 @@
 
       <h3 id="selections-shifting">Selections, Shifting &amp; Bar Operations</h3>
       <ul>
-        <li><strong>Range Selection:</strong> Click and drag across spaces on the grid, or hold <kbd>Shift</kbd> with <kbd>&larr;</kbd> <kbd>&rarr;</kbd> <kbd>PgUp</kbd> <kbd>PgDn</kbd>. Press <kbd>Shift</kbd>+<kbd>PgDn</kbd> (or choose <strong>Edit &rarr; Select All Tracks</strong>) to expand a single-track selection across every track in the song.</li>
+        <li><strong>Range Selection:</strong> Click and drag across spaces on the grid, or hold <kbd>&#8679;</kbd> with <kbd>&larr;</kbd> <kbd>&rarr;</kbd> <kbd>PgUp</kbd> <kbd>PgDn</kbd>. Press <kbd>&#8679;</kbd>+<kbd>PgDn</kbd> (or choose <strong>Edit &rarr; Select All Tracks</strong>) to expand a single-track selection across every track in the song.</li>
         <li><strong>Preserved Right-Click Selections:</strong> Right-clicking anywhere inside an active selection keeps your selection intact so you can run <strong>Fade/Slide Effect...</strong> or <strong>Clear...</strong> immediately.</li>
-        <li><strong>Inserting &amp; Deleting Spaces:</strong> Press <kbd>Insert</kbd> or <kbd>Delete</kbd> to shift notes right or left on the active track; hold <kbd>Ctrl</kbd> (<kbd>Ctrl</kbd>+<kbd>Ins</kbd> / <kbd>Ctrl</kbd>+<kbd>Del</kbd>) to shift across all tracks simultaneously.</li>
-        <li><strong>Cross-Track Smart Copy &amp; Paste (<kbd>Ctrl</kbd>+<kbd>C</kbd>/<kbd>X</kbd>/<kbd>V</kbd>):</strong> Copying notes and pasting onto a track with matching strings and tuning pastes directly. When pasting onto a track with a different string count, tuning, or transposition, Rabit prompts you to either <em>Attempt to map notes to new track</em> (re-fingering notes to preserve sounding MIDI pitch, warning if fret limits are exceeded or dense chords drop lowest notes) or perform a <em>Raw paste (TabIt behavior)</em>.</li>
-        <li><strong>Shifting Bar Lines:</strong> Press <kbd>Shift</kbd>+<kbd>Insert</kbd> / <kbd>Shift</kbd>+<kbd>Delete</kbd> (or <kbd>Alt</kbd>+<kbd>&rarr;</kbd> / <kbd>Alt</kbd>+<kbd>&larr;</kbd>) to move bar boundaries without moving notes.</li>
-        <li><strong>Pitch-Preserving String Move:</strong> Press <kbd>Ctrl</kbd>+<kbd>&uarr;</kbd> or <kbd>Ctrl</kbd>+<kbd>&darr;</kbd> to move a fretted note onto the adjacent string while automatically recalculating the fret number so the sounding MIDI pitch stays identical.</li>
-        <li><strong>Bar Duplication:</strong> Press <kbd>Ctrl</kbd>+<kbd>D</kbd> to insert a duplicate of the current bar right after it, or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> to overwrite the next bar with a copy of the current bar.</li>
+        <li><strong>Inserting &amp; Deleting Spaces:</strong> Press <kbd>Insert</kbd> or <kbd>Delete</kbd> to shift notes right or left on the active track; hold <kbd>&#8984;</kbd> (<kbd>&#8984;</kbd>+<kbd>Ins</kbd> / <kbd>&#8984;</kbd>+<kbd>Del</kbd>) to shift across all tracks simultaneously.</li>
+        <li><strong>Cross-Track Smart Copy &amp; Paste (<kbd>&#8984;</kbd>+<kbd>C</kbd>/<kbd>X</kbd>/<kbd>V</kbd>):</strong> Copying notes and pasting onto a track with matching strings and tuning pastes directly. When pasting onto a track with a different string count, tuning, or transposition, Rabit prompts you to either <em>Attempt to map notes to new track</em> (re-fingering notes to preserve sounding MIDI pitch, warning if fret limits are exceeded or dense chords drop lowest notes) or perform a <em>Raw paste (TabIt behavior)</em>.</li>
+        <li><strong>Shifting Bar Lines:</strong> Press <kbd>&#8679;</kbd>+<kbd>Insert</kbd> / <kbd>&#8679;</kbd>+<kbd>Delete</kbd> (or <kbd>Alt</kbd>+<kbd>&rarr;</kbd> / <kbd>Alt</kbd>+<kbd>&larr;</kbd>) to move bar boundaries without moving notes.</li>
+        <li><strong>Pitch-Preserving String Move:</strong> Press <kbd>&#8984;</kbd>+<kbd>&uarr;</kbd> or <kbd>&#8984;</kbd>+<kbd>&darr;</kbd> to move a fretted note onto the adjacent string while automatically recalculating the fret number so the sounding MIDI pitch stays identical.</li>
+        <li><strong>Bar Duplication:</strong> Press <kbd>&#8984;</kbd>+<kbd>D</kbd> to insert a duplicate of the current bar right after it, or <kbd>&#8984;</kbd>+<kbd>&#8679;</kbd>+<kbd>D</kbd> to overwrite the next bar with a copy of the current bar.</li>
       </ul>
 
       <h3 id="chord-scale-helper">Chord &amp; Scale Helper</h3>
@@ -673,10 +673,10 @@
       <h3>Bars, Staff Breaks &amp; Repeats</h3>
       <ul>
         <li><strong>Bar Lines (<kbd>|</kbd>):</strong> Toggles a standard bar divider at the cursor's plain-time position.</li>
-        <li><strong>Double Bar / Staff Break (<kbd>Ctrl</kbd>+<kbd>B</kbd>):</strong> Toggles a double bar line / staff break marker.</li>
+        <li><strong>Double Bar / Staff Break (<kbd>&#8984;</kbd>+<kbd>B</kbd>):</strong> Toggles a double bar line / staff break marker.</li>
         <li><strong>Repeats (<kbd>[</kbd> and <kbd>]</kbd>):</strong> Place an Open Repeat at the start of a section with <kbd>[</kbd>, and set a Close Repeat jump-back count (<code>1</code>–<code>99</code>, where <code>1</code> jumps back once to play the section twice) with <kbd>]</kbd>.</li>
         <li><strong>Add Bars &amp; Recreate Bar Lines:</strong> Use the <strong>Song</strong> menu to append/insert uniform bars or strip and rebuild regular bar spacing across the song.</li>
-        <li><strong>Time at Cursor (<kbd>Ctrl</kbd>+<kbd>#</kbd>):</strong> Displays exact song timestamp at the cursor and total song duration in <code>MM:SS.cc</code>, reflecting whether repeats are enabled or ignored (plus a side-by-side comparison).</li>
+        <li><strong>Time at Cursor (<kbd>&#8984;</kbd>+<kbd>I</kbd>):</strong> Displays exact song timestamp at the cursor and total song duration in <code>MM:SS.cc</code>, reflecting whether repeats are enabled or ignored (plus a side-by-side comparison).</li>
       </ul>
 
       <h3 id="atr-guide">Alternate-Time Regions (ATRs)</h3>
@@ -727,9 +727,9 @@
         </tbody>
       </table>
 
-      <h3 id="track-effects">Unified Track Effects (<kbd>F</kbd> / <kbd>Shift</kbd>+<kbd>F</kbd>)</h3>
+      <h3 id="track-effects">Unified Track Effects (<kbd>F</kbd> / <kbd>&#8679;</kbd>+<kbd>F</kbd>)</h3>
       <p>
-        Press <kbd>F</kbd> (or <kbd>Shift</kbd>+<kbd>F</kbd> to pre-tick the last effect you applied) to open the single-window <strong>Create / Edit Track Effects</strong> dialog for the current space.
+        Press <kbd>F</kbd> (or <kbd>&#8679;</kbd>+<kbd>F</kbd> to pre-tick the last effect you applied) to open the single-window <strong>Create / Edit Track Effects</strong> dialog for the current space.
         Unlike string effects, Track Effects live in the space's bottom <strong>FX</strong> lane (with descriptive hover tooltips showing icons and exact values) and change track-wide MIDI state from that space forward:
       </p>
       <ul>
@@ -739,7 +739,7 @@
         <li><strong>Stroke Down (<code>D</code>) / Stroke Up (<code>U</code>):</strong> Mutually exclusive visual pick-stroke cues displayed on the tablature lane (visual cues only; zero MIDI output).</li>
         <li><strong>MIDI Controllers:</strong> Adjust <strong>Pitch Bend</strong> (<code>-2400</code> to <code>+2400</code> cents), <strong>Modulation</strong>, <strong>Pan</strong>, <strong>Reverb</strong>, and <strong>Chorus</strong> (<code>0</code>–<code>127</code>).</li>
       </ul>
-      <p>Press <kbd>Ctrl</kbd>+<kbd>Backspace</kbd> at any time to clear all Track Effects at the cursor or across your selection.</p>
+      <p>Press <kbd>&#8984;</kbd>+<kbd>&#9003;</kbd> at any time to clear all Track Effects at the cursor or across your selection.</p>
 
       <figure class="screenshot" data-img="screenshots/track-effects.png">
         <img src="screenshots/track-effects.png" alt="Unified single-window Track Effects dialog with Tempo, Instrument, Volume, Stroke Up/Down, and MIDI controller sliders" />
@@ -778,11 +778,11 @@
     <section id="tracks-tunings">
       <h2>6. Tracks, Tunings &amp; Channel 10 Percussion</h2>
       <p>
-        Every track banner displays its instrument emoji, name, and four sticky quick-toggle icons — <strong>Mute</strong> (immediately stops all ringing notes on that track), <strong>Solo</strong>, <strong>Hide/Show Text Lines</strong> (enabled when top/bottom text lines exist), and <strong>Collapse/Expand</strong> (smoothly collapses the track down to its banner) — and opens Track Properties (<kbd>Ctrl</kbd>+<kbd>A</kbd>) or Track Effects on right-click.
+        Every track banner displays its instrument emoji, name, and four sticky quick-toggle icons — <strong>Mute</strong> (immediately stops all ringing notes on that track), <strong>Solo</strong>, <strong>Hide/Show Text Lines</strong> (enabled when top/bottom text lines exist), and <strong>Collapse/Expand</strong> (smoothly collapses the track down to its banner) — and opens Track Properties (<kbd>&#8984;</kbd>+<kbd>A</kbd>) or Track Effects on right-click.
       </p>
       <div class="grid-2">
         <div class="card">
-          <h4>Track Properties (<kbd>Ctrl</kbd>+<kbd>A</kbd>)</h4>
+          <h4>Track Properties (<kbd>&#8984;</kbd>+<kbd>A</kbd>)</h4>
           <ul>
             <li><strong>Main Tab:</strong> Track name/title, Instrument type (<em>Guitar 6/7</em>, <em>Bass 4/5</em>, <em>Banjo 5</em>, <em>Drums 6</em>), MIDI Channel (<code>Auto</code> or forced <code>1</code>–<code>16</code>), MIDI Program / Ch 10 Drum Kit picker with emojis, Bank (CC0), Highest Fret, and Let Notes Ring.</li>
             <li><strong>Tuning Tab:</strong> Choose built-in or user tuning presets, edit individual string offsets, or click <strong>Save Tuning...</strong> / <strong>Set as Default</strong> to store custom presets under <code>%APPDATA%\rabit\tuning\</code>.</li>
@@ -808,11 +808,12 @@
     </section>
 
     <!-- SECTION 7 -->
-    <section id="playback-rsynth">
-      <h2>7. MIDI Playback, Metronome &amp; rSynth Direct Link</h2>
+    <section id="playback">
+      <h2>7. MIDI Playback, Metronome &amp; MIDI Output</h2>
 
       <h3>Playback Modes &amp; Cursor Behavior</h3>
       <ul>
+        <li>On a Mac keyboard use the <strong>Transport</strong> menu shortcuts: <kbd>&#8679;</kbd>+<kbd>&#8984;</kbd>+<kbd>&#8617;</kbd> plays the current track, <kbd>&#8984;</kbd>+<kbd>&#8617;</kbd> plays all tracks and <kbd>&#8984;</kbd>+<kbd>.</kbd> stops (<kbd>F5</kbd>/<kbd>F6</kbd>/<kbd>F8</kbd> also work with <kbd>fn</kbd>).</li>
         <li><kbd>F5</kbd> plays only the currently active track from the cursor position; <kbd>F6</kbd> plays all non-muted (or soloed) tracks together; <kbd>F8</kbd> stops playback.</li>
         <li><strong>Click Guide Bar &amp; Vertical Scroll While Playing:</strong> While playing, click anywhere along the top bar-number Guide Bar to seek directly to that bar, and use the mouse wheel to scroll vertically across tracks while the playhead auto-follows horizontally. When playback stops, mouse-wheel scrolling returns to your normal General Options setting.</li>
         <li>Toggle <strong>Rewind cursor when stopping playback</strong> if you want <kbd>F8</kbd> (or reaching the end of a song) to return to where you pressed Play rather than leaving the cursor at the stopped bar.</li>
@@ -826,12 +827,12 @@
         <li>Metronome notes always play cleanly on MIDI Channel 10 even if the song has no drum track or a drum track uses a <code>V 0</code> volume effect.</li>
       </ul>
 
-      <h3>Windows MIDI &amp; rSynth Direct Link</h3>
+      <h3>Built-in Synth &amp; CoreMIDI Output</h3>
       <p>
-        Rabit outputs through standard Windows MIDI ports (<code>midir</code>) and automatically probes for <strong>rSynth (Direct Link)</strong> over the named pipe <code>\\.\pipe\rsynth-midi</code>.
-        When <strong>rSynth (Direct Link)</strong> is selected in <strong>Options &rarr; Playback</strong>, Rabit streams low-overhead binary MIDI packets directly into rSynth without requiring virtual loopback drivers like loopMIDI.
-        If rSynth is not running when playback starts, Rabit displays a prompt offering to switch back to your default Windows MIDI device and start playback immediately.
-        For pipe protocol implementation details, see <code>RSYNTH_DIRECT_LINK.md</code>.
+        By default Rabit plays through the <strong>Apple DLS Synth</strong>, the General MIDI software instrument built into macOS, so songs play out of the box with no extra drivers.
+        To use another sound source, choose any CoreMIDI destination under <strong>Settings &rarr; Playback &rarr; MIDI Output Device</strong>: a hardware MIDI interface, a software instrument that exposes a virtual MIDI input,
+        or the <strong>IAC Driver</strong> (enable it in <em>Audio MIDI Setup &rarr; MIDI Studio</em>) to route into Logic Pro or another DAW.
+        If the chosen device is disconnected when playback starts, Rabit offers to switch back to the built-in synth and start playing immediately.
       </p>
     </section>
 
@@ -854,7 +855,7 @@
           </tr>
           <tr>
             <td><strong>Playback</strong></td>
-            <td>MIDI output port selection with live rSynth connection probing, <em>Connect / Test</em> &amp; <em>Refresh Devices</em>, <em>Enable bank selection</em>, and full Metronome configuration.</td>
+            <td>MIDI output selection (built-in Apple DLS Synth or any CoreMIDI destination), <em>Connect / Test</em> &amp; <em>Refresh Devices</em>, <em>Enable bank selection</em>, and full Metronome configuration.</td>
           </tr>
           <tr>
             <td><strong>MIDI Import</strong></td>
@@ -862,7 +863,7 @@
           </tr>
           <tr>
             <td><strong>Songs</strong></td>
-            <td>Direct link to <a href="https://tabarea.net/" target="_blank" rel="noopener">tabarea.net</a> plus a clickable list of any <code>.tbt</code> songs bundled from <code>assets\tbt\</code> at compile time.</td>
+            <td>Direct link to <a href="https://tabarea.net/" target="_blank" rel="noopener">tabarea.net</a> plus a clickable list of any <code>.tbt</code> songs bundled from <code>assets/tbt/</code> at compile time.</td>
           </tr>
         </tbody>
       </table>
@@ -882,11 +883,11 @@
         <li><strong>Import MIDI... &rarr; To current song...:</strong> Opens a dual-pane track mapper listing each active MIDI track (including split channels for Type 0 files). Map each checked stream to <code>(Nothing)</code>, a compatible existing track (either replacing from the start or inserting at the current cursor), or <strong>New Track...</strong> (opening Track Properties to pick instrument, tuning, and playback settings within Rabit's 16-track limit). Drum tracks can only map to Drum tracks, and each existing track can hold at most one MIDI stream at a time. Toggle <strong>FX</strong> per track to import MIDI tempo, instrument, controller, and pitch-bend changes.</li>
         <li><strong>Export Standard MIDI (<code>.mid</code>):</strong> Export all tracks or just the current track (defaulting to the song's filename), with checkboxes for muted string events, Bank Select (CC0), and <strong>Include repeats</strong>.</li>
         <li><strong>Export ASCII Text (<code>.txt</code>):</strong> Live-preview ASCII tablature with configurable line width (<code>40</code>–<code>140</code>), bar-line wrapping, one-click clipboard copy, and <code>.txt</code> file saving.</li>
-        <li><strong>Configuration Directory (<code>%APPDATA%\rabit\</code>):</strong>
+        <li><strong>Configuration Directory (<code>~/Library/Application Support/Rabit/</code>):</strong>
           <ul>
-            <li><code>options.json</code> — Global preferences and recent files (set <code>"debug": true</code> to write detailed <code>.tbt</code> parse/save reports to <code>%APPDATA%\rabit\debug\</code>).</li>
-            <li><code>themes\*.json</code> — Portable theme files you can drop in or share directly.</li>
-            <li><code>tuning\*.json</code> — Saved custom tuning presets and defaults per instrument type.</li>
+            <li><code>options.json</code> — Global preferences and recent files (set <code>"debug": true</code> to write detailed <code>.tbt</code> parse/save reports to <code>~/Library/Application Support/Rabit/debug/</code>).</li>
+            <li><code>themes/*.json</code> — Portable theme files you can drop in or share directly.</li>
+            <li><code>tuning/*.json</code> — Saved custom tuning presets and defaults per instrument type.</li>
           </ul>
         </li>
       </ul>
@@ -907,31 +908,31 @@
           <tr><td><kbd>Space</kbd></td><td>Entry</td><td>Clear note, text, track effects, or cleanly aligned ATR slice at cursor/selection</td></tr>
           <tr><td><kbd>Backspace</kbd></td><td>Entry</td><td>Clear note or string effect at cursor</td></tr>
           <tr><td><kbd>&larr;</kbd> <kbd>&rarr;</kbd> <kbd>&uarr;</kbd> <kbd>&darr;</kbd></td><td>Navigation</td><td>Move cursor left/right by space or up/down across strings and text rows</td></tr>
-          <tr><td><kbd>PgUp</kbd> / <kbd>PgDn</kbd></td><td>Navigation</td><td>Jump backward/forward by one bar (hold <kbd>Shift</kbd> to extend selection)</td></tr>
+          <tr><td><kbd>PgUp</kbd> / <kbd>PgDn</kbd></td><td>Navigation</td><td>Jump backward/forward by one bar (hold <kbd>&#8679;</kbd> to extend selection)</td></tr>
           <tr><td><kbd>Home</kbd> / <kbd>End</kbd></td><td>Navigation</td><td>Jump to start or end of active track</td></tr>
-          <tr><td><kbd>Ctrl</kbd>+<kbd>G</kbd></td><td>Navigation</td><td>Open Go to Bar dialog</td></tr>
-          <tr><td>Drag / <kbd>Shift</kbd>+Arrows</td><td>Selection</td><td>Create or adjust space selection range</td></tr>
-          <tr><td><kbd>Shift</kbd>+<kbd>PgDn</kbd></td><td>Selection</td><td>Expand active selection to All Tracks</td></tr>
-          <tr><td><kbd>Ctrl</kbd>+<kbd>C</kbd> / <kbd>X</kbd> / <kbd>V</kbd></td><td>Clipboard</td><td>Copy / Cut / Paste selected spaces and track effects</td></tr>
-          <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd></td><td>History</td><td>Undo / Redo</td></tr>
-          <tr><td><kbd>Ins</kbd> / <kbd>Del</kbd></td><td>Structure</td><td>Shift notes right / left on current track (<kbd>Ctrl</kbd> shifts All Tracks)</td></tr>
-          <tr><td><kbd>Shift</kbd>+<kbd>Ins</kbd> / <kbd>Del</kbd></td><td>Structure</td><td>Shift bar lines right / left across song (also <kbd>Alt</kbd>+<kbd>&rarr;</kbd>/<kbd>&larr;</kbd>)</td></tr>
-          <tr><td><kbd>Ctrl</kbd>+<kbd>&uarr;</kbd> / <kbd>&darr;</kbd></td><td>Structure</td><td>Move fretted note vertically to adjacent string while keeping pitch</td></tr>
-          <tr><td><kbd>Ctrl</kbd>+<kbd>D</kbd></td><td>Structure</td><td>Duplicate current bar immediately after itself</td></tr>
-          <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd></td><td>Structure</td><td>Copy current bar contents into next bar</td></tr>
+          <tr><td><kbd>&#8984;</kbd>+<kbd>G</kbd></td><td>Navigation</td><td>Open Go to Bar dialog</td></tr>
+          <tr><td>Drag / <kbd>&#8679;</kbd>+Arrows</td><td>Selection</td><td>Create or adjust space selection range</td></tr>
+          <tr><td><kbd>&#8679;</kbd>+<kbd>PgDn</kbd></td><td>Selection</td><td>Expand active selection to All Tracks</td></tr>
+          <tr><td><kbd>&#8984;</kbd>+<kbd>C</kbd> / <kbd>X</kbd> / <kbd>V</kbd></td><td>Clipboard</td><td>Copy / Cut / Paste selected spaces and track effects</td></tr>
+          <tr><td><kbd>&#8984;</kbd>+<kbd>Z</kbd> / <kbd>&#8679;</kbd>+<kbd>&#8984;</kbd>+<kbd>Z</kbd></td><td>History</td><td>Undo / Redo</td></tr>
+          <tr><td><kbd>Ins</kbd> / <kbd>Del</kbd></td><td>Structure</td><td>Shift notes right / left on current track (<kbd>&#8984;</kbd> shifts All Tracks)</td></tr>
+          <tr><td><kbd>&#8679;</kbd>+<kbd>Ins</kbd> / <kbd>Del</kbd></td><td>Structure</td><td>Shift bar lines right / left across song (also <kbd>Alt</kbd>+<kbd>&rarr;</kbd>/<kbd>&larr;</kbd>)</td></tr>
+          <tr><td><kbd>&#8984;</kbd>+<kbd>&uarr;</kbd> / <kbd>&darr;</kbd></td><td>Structure</td><td>Move fretted note vertically to adjacent string while keeping pitch</td></tr>
+          <tr><td><kbd>&#8984;</kbd>+<kbd>D</kbd></td><td>Structure</td><td>Duplicate current bar immediately after itself</td></tr>
+          <tr><td><kbd>&#8984;</kbd>+<kbd>&#8679;</kbd>+<kbd>D</kbd></td><td>Structure</td><td>Copy current bar contents into next bar</td></tr>
           <tr><td><kbd>|</kbd></td><td>Bars &amp; Repeats</td><td>Toggle Bar Line at cursor</td></tr>
-          <tr><td><kbd>Ctrl</kbd>+<kbd>B</kbd></td><td>Bars &amp; Repeats</td><td>Toggle Double Bar / Staff Break</td></tr>
+          <tr><td><kbd>&#8984;</kbd>+<kbd>B</kbd></td><td>Bars &amp; Repeats</td><td>Toggle Double Bar / Staff Break</td></tr>
           <tr><td><kbd>[</kbd> / <kbd>]</kbd></td><td>Bars &amp; Repeats</td><td>Toggle Open Repeat / Set Close Repeat jump-back count (<code>1</code>–<code>99</code>)</td></tr>
-          <tr><td><kbd>Ctrl</kbd>+<kbd>#</kbd></td><td>Bars &amp; Repeats</td><td>Open Time at Cursor &amp; Song Duration window</td></tr>
+          <tr><td><kbd>&#8984;</kbd>+<kbd>I</kbd></td><td>Bars &amp; Repeats</td><td>Open Time at Cursor &amp; Song Duration window</td></tr>
           <tr><td><kbd>(</kbd> <kbd>h</kbd> <kbd>p</kbd> <kbd>b</kbd> <kbd>^</kbd> <kbd>r</kbd> <kbd>/</kbd> <kbd>\</kbd> <kbd>~</kbd> <kbd>&lt;</kbd> <kbd>{</kbd> <kbd>s</kbd> <kbd>t</kbd> <kbd>w</kbd></td><td>String FX</td><td>Toggle Soft, Hammer, Pull-Off, Bend, Bend Up, Release, Slide Up/Down, Vibrato, Harmonic, Tremolo, Slap, Tap, or Whammy</td></tr>
-          <tr><td><kbd>F</kbd> / <kbd>Shift</kbd>+<kbd>F</kbd></td><td>Track FX</td><td>Open Track Effects at cursor (<kbd>Shift</kbd>+<kbd>F</kbd> pre-selects last effect)</td></tr>
-          <tr><td><kbd>Ctrl</kbd>+<kbd>Backspace</kbd></td><td>Track FX</td><td>Clear Track Effects at cursor or across selection</td></tr>
+          <tr><td><kbd>F</kbd> / <kbd>&#8679;</kbd>+<kbd>F</kbd></td><td>Track FX</td><td>Open Track Effects at cursor (<kbd>&#8679;</kbd>+<kbd>F</kbd> pre-selects last effect)</td></tr>
+          <tr><td><kbd>&#8984;</kbd>+<kbd>&#9003;</kbd></td><td>Track FX</td><td>Clear Track Effects at cursor or across selection</td></tr>
           <tr><td>Right-Click Selection</td><td>Track FX</td><td>Open Fade/Slide Effect... automation or selective Clear... submenu</td></tr>
-          <tr><td><kbd>Ctrl</kbd>+<kbd>A</kbd></td><td>Tracks</td><td>Open Track Properties for active track</td></tr>
+          <tr><td><kbd>&#8984;</kbd>+<kbd>A</kbd></td><td>Tracks</td><td>Open Track Properties for active track</td></tr>
           <tr><td><kbd>F5</kbd> / <kbd>F6</kbd> / <kbd>F8</kbd></td><td>Playback</td><td>Play Current Track / Play All Tracks / Stop Playback (click Guide Bar while playing to seek)</td></tr>
-          <tr><td><kbd>Ctrl</kbd>+<kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd></td><td>View</td><td>Zoom In (+5%) / Zoom Out (-5%) / Reset Zoom to 100% (or <kbd>Ctrl</kbd>+Wheel)</td></tr>
-          <tr><td><kbd>Ctrl</kbd>+<kbd>N</kbd> / <kbd>O</kbd> / <kbd>S</kbd></td><td>File</td><td>New Song / Open .tbt / Save .tbt (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> Save As)</td></tr>
-          <tr><td><kbd>Ctrl</kbd>+<kbd>Tab</kbd> / <kbd>Ctrl</kbd>+<kbd>W</kbd></td><td>Tabs</td><td>Cycle open song tabs / Close current tab (middle-click tab also closes)</td></tr>
+          <tr><td><kbd>&#8984;</kbd>+<kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd></td><td>View</td><td>Zoom In (+5%) / Zoom Out (-5%) / Reset Zoom to 100% (or <kbd>&#8984;</kbd>+scroll or pinch)</td></tr>
+          <tr><td><kbd>&#8984;</kbd>+<kbd>N</kbd> / <kbd>O</kbd> / <kbd>S</kbd></td><td>File</td><td>New Song / Open .tbt / Save .tbt (<kbd>&#8984;</kbd>+<kbd>&#8679;</kbd>+<kbd>S</kbd> Save As)</td></tr>
+          <tr><td><kbd>&#8963;</kbd>+<kbd>Tab</kbd> / <kbd>&#8984;</kbd>+<kbd>W</kbd></td><td>Tabs</td><td>Cycle open song tabs / Close current tab (middle-click tab also closes)</td></tr>
         </tbody>
       </table>
     </section>

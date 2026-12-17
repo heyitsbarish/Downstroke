@@ -155,6 +155,10 @@ pub struct AppOptions {
     pub debug: bool,
     #[serde(default)]
     pub display_toolbar_labels: bool,
+    /// macOS: also show the app's menus in a strip under the title bar.
+    #[cfg(target_os = "macos")]
+    #[serde(default)]
+    pub show_window_menus: bool,
     #[serde(default = "default_true")]
     pub midi_import_detect_atrs: bool,
     #[serde(default)]
@@ -170,10 +174,10 @@ pub struct AppOptions {
     #[serde(default = "default_stop_gap")]
     pub midi_import_stop_gap_spaces: u8,
 
-    /// Loaded dynamically from `%APPDATA%\rabit\themes\*.json` (never serialized into options.json)
+    /// Loaded dynamically from `<app data dir>/themes/*.json` (never serialized into options.json)
     #[serde(skip)]
     pub themes: Vec<Theme>,
-    /// Loaded dynamically from `%APPDATA%\rabit\tuning\*.json` (never serialized into options.json)
+    /// Loaded dynamically from `<app data dir>/tuning/*.json` (never serialized into options.json)
     #[serde(skip)]
     pub user_tunings: Vec<UserTuningPreset>,
 }
@@ -193,14 +197,39 @@ fn default_metro_drum() -> u8 {
 fn default_zoom() -> f32 {
     1.0
 }
+pub const DEFAULT_THEME_NAME: &str = "Logic Dark";
+
 fn default_theme_name() -> String {
-    "rSynth Dark".to_string()
+    DEFAULT_THEME_NAME.to_string()
 }
 
 pub fn builtin_themes() -> Vec<Theme> {
     vec![
         Theme {
-            name: "rSynth Dark".to_string(),
+            name: DEFAULT_THEME_NAME.to_string(),
+            built_in: true,
+            font_normal_size: 13.0,
+            font_small_size: 10.5,
+            horizontal_padding: 4.5,
+            colors: ThemeColors {
+                background: [0x1E, 0x1E, 0x20],
+                lines: [0x3A, 0x3A, 0x3E],
+                bar_lines: [0x6C, 0x6C, 0x72],
+                tuning_text: [0x9A, 0x9A, 0xA0],
+                numbers: [0xEC, 0xEC, 0xEE],
+                effects: [0xF2, 0xC1, 0x4E],
+                track_effects: [0x5E, 0xD0, 0x8C],
+                blank_line_text: [0xB8, 0xB8, 0xBE],
+                note_highlight: [0x2C, 0x4A, 0x6E],
+                chrome_bg: [0x2B, 0x2B, 0x2E],
+                chrome_surface: [0x3D, 0x3D, 0x41],
+                chrome_border: [0x14, 0x14, 0x16],
+                chrome_text: [0xDE, 0xDE, 0xE2],
+                accent: [0x3A, 0x8D, 0xF5],
+            },
+        },
+        Theme {
+            name: "Ocean Dark".to_string(),
             built_in: true,
             font_normal_size: 13.0,
             font_small_size: 10.5,
@@ -289,11 +318,13 @@ impl Default for AppOptions {
             accent_first_beat: true,
             metronome_drum: 37,
             zoom: 1.0,
-            active_theme_name: "rSynth Dark".to_string(),
+            active_theme_name: DEFAULT_THEME_NAME.to_string(),
             fonts: FontSettings::default(),
             recent_files: Vec::new(),
             debug: false,
             display_toolbar_labels: false,
+            #[cfg(target_os = "macos")]
+            show_window_menus: false,
             midi_import_detect_atrs: true,
             midi_import_tuning_mode: MidiImportTuningMode::Smart,
             midi_import_detect_non_ringing: true,
@@ -357,10 +388,17 @@ impl AppOptions {
 
     pub fn app_data_dir() -> Option<PathBuf> {
         #[cfg(target_os = "windows")]
-        let base = std::env::var_os("APPDATA").map(PathBuf::from);
-        #[cfg(not(target_os = "windows"))]
-        let base = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config"));
-        base.map(|p| p.join("rabit"))
+        let base = std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join("rabit"));
+        #[cfg(target_os = "macos")]
+        let base = std::env::var_os("HOME").map(|h| {
+            PathBuf::from(h)
+                .join("Library")
+                .join("Application Support")
+                .join("Rabit")
+        });
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        let base = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config").join("rabit"));
+        base
     }
 
     pub fn config_path() -> Option<PathBuf> {
@@ -449,7 +487,7 @@ impl AppOptions {
         }
 
         if !opts.themes.iter().any(|t| t.name == opts.active_theme_name) {
-            opts.active_theme_name = "rSynth Dark".to_string();
+            opts.active_theme_name = DEFAULT_THEME_NAME.to_string();
         }
         opts
     }
@@ -473,6 +511,11 @@ impl AppOptions {
                     if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) {
                         if let Ok(raw) = std::fs::read_to_string(&path) {
                             if let Ok(parsed) = serde_json::from_str::<Theme>(&raw) {
+                                let is_known = themes.iter().any(|t| t.name == parsed.name);
+                                if parsed.built_in && !is_known {
+                                    // A built-in theme exported by an older Rabit that no longer ships.
+                                    continue;
+                                }
                                 if let Some(existing) = themes.iter_mut().find(|t| t.name == parsed.name) {
                                     *existing = parsed;
                                 } else {

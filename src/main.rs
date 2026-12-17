@@ -1,7 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(target_os = "macos")]
+mod apple_synth;
 mod editor;
 mod ipc;
+#[cfg(target_os = "macos")]
+mod macos;
 mod midi;
 mod midi2tab;
 mod model;
@@ -85,7 +89,22 @@ fn show_error_dialog(title: &str, message: &str) {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+fn show_error_dialog(title: &str, message: &str) {
+    eprintln!("{title}: {message}");
+    let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    let script = format!(
+        "display alert \"{}\" message \"{}\" as critical buttons {{\"OK\"}} default button \"OK\"",
+        esc(title),
+        esc(message)
+    );
+    let _ = std::process::Command::new("/usr/bin/osascript")
+        .arg("-e")
+        .arg(script)
+        .status();
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 fn show_error_dialog(title: &str, message: &str) {
     eprintln!("{title}: {message}");
 }
@@ -131,10 +150,26 @@ fn build_native_options(
 ) -> eframe::NativeOptions {
     let mut viewport = egui::ViewportBuilder::default()
         .with_app_id("rabit")
-        .with_title("Untitled — Rabit")
-        .with_decorations(false)
+        // eframe also copies this initial title onto the macOS app menu, so keep it plain there.
+        .with_title(if cfg!(target_os = "macos") { "Rabit" } else { "Untitled — Rabit" })
         .with_inner_size([1280.0, 800.0])
         .with_min_inner_size([840.0, 520.0]);
+
+    // macOS: keep the native window (traffic lights, resizing, full screen, snapping)
+    // but extend content under a transparent title bar for a unified, Logic-style top.
+    #[cfg(target_os = "macos")]
+    {
+        viewport = viewport
+            .with_decorations(true)
+            .with_fullsize_content_view(true)
+            .with_title_shown(false)
+            .with_titlebar_shown(false)
+            .with_titlebar_buttons_shown(true);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        viewport = viewport.with_decorations(false);
+    }
 
     if let Some(icon_data) = icon {
         viewport = viewport.with_icon(icon_data);
@@ -213,12 +248,27 @@ fn main() {
 
     let ipc_slot = Arc::new(Mutex::new(Some(ipc_handle)));
 
-    // Try OpenGL (Glow) first; if initialization fails (common on clean Windows
-    // installs with Microsoft Basic Display / OpenGL 1.1 drivers), fall back to
-    // DirectX 12 / WARP via wgpu instead of exiting silently.
+    // macOS: render through Metal (wgpu) and fall back to the deprecated OpenGL path.
+    // Elsewhere: try OpenGL (Glow) first; if initialization fails (common on clean
+    // Windows installs with basic display drivers), fall back to wgpu.
+    #[cfg(target_os = "macos")]
+    let (first_renderer, second_renderer, first_name, second_name) = (
+        eframe::Renderer::Wgpu,
+        eframe::Renderer::Glow,
+        "Metal (wgpu)",
+        "OpenGL (Glow)",
+    );
+    #[cfg(not(target_os = "macos"))]
+    let (first_renderer, second_renderer, first_name, second_name) = (
+        eframe::Renderer::Glow,
+        eframe::Renderer::Wgpu,
+        "OpenGL (Glow)",
+        "DirectX / WGPU",
+    );
+
     SUPPRESS_PANIC_DIALOG.store(true, Ordering::SeqCst);
     let glow_res = run_with_renderer(
-        eframe::Renderer::Glow,
+        first_renderer,
         icon.clone(),
         cli_paths.clone(),
         Arc::clone(&ipc_slot),
@@ -241,16 +291,15 @@ fn main() {
     }
 
     if let Err(wgpu_err) = run_with_renderer(
-        eframe::Renderer::Wgpu,
+        second_renderer,
         icon,
         cli_paths,
         ipc_slot,
     ) {
         let mut msg = format!(
             "Rabit could not initialize graphics rendering.\n\n\
-             OpenGL (Glow) error:\n{glow_err}\n\n\
-             DirectX / WGPU fallback error:\n{wgpu_err}\n\n\
-             Make sure graphics drivers are installed or Windows DirectX 12 / WARP is available."
+             {first_name} error:\n{glow_err}\n\n\
+             {second_name} fallback error:\n{wgpu_err}"
         );
         if let Some(log_path) = write_error_log(&msg) {
             msg.push_str(&format!("\n\nDetails saved to:\n{}", log_path.display()));

@@ -4,57 +4,27 @@ use crate::model::{
     STOPPED_STRING,
 };
 use crate::theme::AppOptions;
+#[cfg(target_os = "macos")]
+use crate::apple_synth::AppleSynth;
 use midir::{MidiOutput, MidiOutputConnection};
 use std::collections::BTreeMap;
-use std::fs::{File, OpenOptions};
-use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const TICKS_PER_SPACE: f64 = 48.0;
-pub const RSYNTH_PIPE_PORT_NAME: &str = "rSynth (Direct Link)";
-pub const RSYNTH_PIPE_PATH: &str = r"\\.\pipe\rsynth-midi";
+
+/// Display name of the built-in software synth used when no CoreMIDI destination is chosen.
+#[cfg(target_os = "macos")]
+pub const BUILTIN_SYNTH_PORT_NAME: &str = "Apple DLS Synth";
+#[cfg(not(target_os = "macos"))]
+pub const BUILTIN_SYNTH_PORT_NAME: &str = "Default System Synth";
 
 enum ActiveOutput {
     Midir(MidiOutputConnection),
-    Pipe(File),
-}
-
-#[cfg(target_os = "windows")]
-fn wait_rsynth_pipe_ready(timeout_ms: u32) -> bool {
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn WaitNamedPipeW(lp_named_pipe_name: *const u16, n_time_out: u32) -> i32;
-    }
-    let wide: Vec<u16> = "\\\\.\\pipe\\rsynth-midi\0".encode_utf16().collect();
-    unsafe { WaitNamedPipeW(wide.as_ptr(), timeout_ms) != 0 }
-}
-
-pub fn probe_rsynth_pipe() -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn WaitNamedPipeW(lp_named_pipe_name: *const u16, n_time_out: u32) -> i32;
-            fn GetLastError() -> u32;
-        }
-        const ERROR_SEM_TIMEOUT: u32 = 121;
-        const ERROR_PIPE_BUSY: u32 = 231;
-
-        let wide: Vec<u16> = "\\\\.\\pipe\\rsynth-midi\0".encode_utf16().collect();
-        let ok = unsafe { WaitNamedPipeW(wide.as_ptr(), 1) };
-        if ok != 0 {
-            return true;
-        }
-        let err = unsafe { GetLastError() };
-        err == ERROR_PIPE_BUSY || err == ERROR_SEM_TIMEOUT
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        false
-    }
+    #[cfg(target_os = "macos")]
+    Builtin(AppleSynth),
 }
 
 #[derive(Clone, Debug)]
@@ -174,12 +144,11 @@ impl MidiEngine {
 
     pub fn list_outputs() -> Vec<MidiPortInfo> {
         let mut list = Vec::new();
-        if probe_rsynth_pipe() {
-            list.push(MidiPortInfo {
-                index: 0,
-                name: RSYNTH_PIPE_PORT_NAME.to_string(),
-            });
-        }
+        #[cfg(target_os = "macos")]
+        list.push(MidiPortInfo {
+            index: 0,
+            name: BUILTIN_SYNTH_PORT_NAME.to_string(),
+        });
         if let Ok(midi_out) = MidiOutput::new("Rabit-Enum") {
             for p in midi_out.ports() {
                 if let Ok(name) = midi_out.port_name(&p) {
@@ -205,68 +174,38 @@ impl MidiEngine {
     pub fn open_port(&mut self, preferred_name: &str) -> Result<String, String> {
         self.stop();
 
-        // Keep an already-open rSynth Direct Link pipe handle only if rSynth is still active
-        if preferred_name == RSYNTH_PIPE_PORT_NAME {
-            let already_pipe = self
+        let wants_builtin = preferred_name.is_empty() || preferred_name == BUILTIN_SYNTH_PORT_NAME;
+
+        // Keep the built-in synth alive across stop/start/preview instead of re-creating it.
+        #[cfg(target_os = "macos")]
+        if wants_builtin {
+            let already = self
                 .conn
                 .lock()
-                .map(|guard| matches!(guard.as_ref(), Some(ActiveOutput::Pipe(_))))
+                .map(|g| matches!(g.as_ref(), Some(ActiveOutput::Builtin(_))))
                 .unwrap_or(false);
-            if already_pipe {
-                if probe_rsynth_pipe() {
-                    self.selected_port_name = RSYNTH_PIPE_PORT_NAME.to_string();
-                    return Ok(RSYNTH_PIPE_PORT_NAME.to_string());
-                } else if let Ok(mut guard) = self.conn.lock() {
-                    *guard = None;
-                }
+            if already {
+                self.selected_port_name = BUILTIN_SYNTH_PORT_NAME.to_string();
+                return Ok(BUILTIN_SYNTH_PORT_NAME.to_string());
             }
         }
 
         if let Ok(mut guard) = self.conn.lock() {
-            if let Some(old) = guard.take() {
-                if let ActiveOutput::Midir(conn) = old {
-                    conn.close();
-                }
+            if let Some(ActiveOutput::Midir(conn)) = guard.take() {
+                conn.close();
             }
         }
         self.selected_port_name.clear();
 
-        if preferred_name == RSYNTH_PIPE_PORT_NAME {
-            if !probe_rsynth_pipe() {
-                return Err(format!(
-                    "Could not detect {RSYNTH_PIPE_PORT_NAME} ({RSYNTH_PIPE_PATH}). Start rSynth or switch to the default MIDI output."
-                ));
+        #[cfg(target_os = "macos")]
+        if wants_builtin {
+            let synth = AppleSynth::new()
+                .map_err(|e| format!("Could not start {BUILTIN_SYNTH_PORT_NAME}: {e}"))?;
+            if let Ok(mut guard) = self.conn.lock() {
+                *guard = Some(ActiveOutput::Builtin(synth));
             }
-            let mut last_err = None;
-            for attempt in 0..6 {
-                match OpenOptions::new().write(true).open(RSYNTH_PIPE_PATH) {
-                    Ok(file) => {
-                        if let Ok(mut guard) = self.conn.lock() {
-                            *guard = Some(ActiveOutput::Pipe(file));
-                        }
-                        self.selected_port_name = RSYNTH_PIPE_PORT_NAME.to_string();
-                        return Ok(RSYNTH_PIPE_PORT_NAME.to_string());
-                    }
-                    Err(e) => {
-                        let is_busy = e.raw_os_error() == Some(231)
-                            || e.kind() == std::io::ErrorKind::WouldBlock;
-                        last_err = Some(e);
-                        if is_busy && attempt < 5 {
-                            #[cfg(target_os = "windows")]
-                            let _ = wait_rsynth_pipe_ready(150);
-                            thread::sleep(Duration::from_millis(12));
-                            continue;
-                        }
-                        break;
-                    }
-                }
-            }
-            let err_desc = last_err
-                .map(|e| e.to_string())
-                .unwrap_or_else(|| "unknown error".to_string());
-            return Err(format!(
-                "Could not connect to {RSYNTH_PIPE_PORT_NAME} ({RSYNTH_PIPE_PATH}): {err_desc}. Start rSynth first."
-            ));
+            self.selected_port_name = BUILTIN_SYNTH_PORT_NAME.to_string();
+            return Ok(BUILTIN_SYNTH_PORT_NAME.to_string());
         }
 
         let midi_out = MidiOutput::new("Rabit")
@@ -276,7 +215,7 @@ impl MidiEngine {
             return Err("No MIDI output devices were found on this system.".to_string());
         }
 
-        let chosen = if !preferred_name.is_empty() {
+        let chosen = if !wants_builtin {
             ports
                 .iter()
                 .find(|p| midi_out.port_name(p).is_ok_and(|name| name == preferred_name))
@@ -287,7 +226,7 @@ impl MidiEngine {
                             .is_ok_and(|name| name.to_lowercase().contains(&preferred_name.to_lowercase()))
                     })
                 })
-                .unwrap_or(&ports[0])
+                .ok_or_else(|| format!("MIDI output '{preferred_name}' is not connected."))?
         } else {
             ports
                 .iter()
@@ -331,27 +270,17 @@ impl MidiEngine {
     }
 
     fn send_raw(conn_arc: &Arc<Mutex<Option<ActiveOutput>>>, msg: &[u8]) {
-        if msg.is_empty() || msg.len() > 63 {
+        if msg.is_empty() {
             return;
         }
         if let Ok(mut guard) = conn_arc.lock() {
-            let mut drop_pipe = false;
             match guard.as_mut() {
                 Some(ActiveOutput::Midir(conn)) => {
                     let _ = conn.send(msg);
                 }
-                Some(ActiveOutput::Pipe(file)) => {
-                    let mut pkt = [0u8; 64];
-                    pkt[0] = msg.len() as u8;
-                    pkt[1..1 + msg.len()].copy_from_slice(msg);
-                    if file.write_all(&pkt[..1 + msg.len()]).is_err() {
-                        drop_pipe = true;
-                    }
-                }
+                #[cfg(target_os = "macos")]
+                Some(ActiveOutput::Builtin(synth)) => synth.send(msg),
                 None => {}
-            }
-            if drop_pipe {
-                *guard = None;
             }
         }
     }
