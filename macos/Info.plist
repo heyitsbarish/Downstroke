@@ -11,7 +11,7 @@
 	<key>CFBundleExecutable</key>
 	<string>downstroke</string>
 	<key>CFBundleIdentifier</key>
-	<string>io.github.heyitsbarish.downstroke</string>
+	<string>com.heyitsbarish.downstroke</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleIconName</key>
