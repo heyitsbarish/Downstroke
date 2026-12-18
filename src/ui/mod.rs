@@ -3173,6 +3173,9 @@ impl eframe::App for RabitApp {
             let show_labels =
                 self.options.display_toolbar_labels && ctx.screen_rect().width() >= MAC_BAR_LABELS_MIN_W;
             let btn_h = if show_labels { MAC_BAR_LABELED_H } else { 30.0 };
+            // File and edit buttons share one width so they sit at an even pitch.
+            let edit_w = if show_labels { 46.0 } else { 34.0 };
+            let ctl_w = if show_labels { 53.0 } else { 34.0 };
             let lbl_opt = |s: &'static str| show_labels.then_some(s);
             let accent_fg = ThemeColors::contrast_fg(colors.accent);
             let capsule_fill = dialogs::shade(bg_chrome, -9);
@@ -3195,7 +3198,7 @@ impl eframe::App for RabitApp {
                     egui::Frame::new()
                         .fill(bg_chrome)
                         .inner_margin(egui::Margin {
-                            left: 12,
+                            left: 0,
                             right: 12,
                             top: 6,
                             // Extra room between the button groups and the open tabs.
@@ -3205,10 +3208,20 @@ impl eframe::App for RabitApp {
                 .show(ctx, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = if show_labels { 4.0 } else { 2.0 };
+                        // Line the first button up with the traffic lights and the File menu.
+                        let first_w = if show_labels {
+                            ui.painter()
+                                .layout_no_wrap("New".into(), FontId::proportional(MAC_BAR_LABEL), text_fg)
+                                .size()
+                                .x
+                        } else {
+                            MAC_BAR_ICON
+                        };
+                        ui.add_space(MAC_BAR_TEXT_X - (edit_w - first_w) * 0.5);
 
                         if toolbar_icon_btn(
                             ui,
-                            Vec2::new(34.0, btn_h),
+                            Vec2::new(edit_w, btn_h),
                             lbl_opt("New"),
                             true,
                             false,
@@ -3239,7 +3252,7 @@ impl eframe::App for RabitApp {
                         let open_tint = Color32::from_rgb(0xEB, 0xE6, 0xA9);
                         if toolbar_icon_btn(
                             ui,
-                            Vec2::new(34.0, btn_h),
+                            Vec2::new(edit_w, btn_h),
                             lbl_opt("Open"),
                             true,
                             false,
@@ -3267,7 +3280,7 @@ impl eframe::App for RabitApp {
                         let save_tint = Color32::from_rgb(0x54, 0x54, 0xE9);
                         if toolbar_icon_btn(
                             ui,
-                            Vec2::new(34.0, btn_h),
+                            Vec2::new(edit_w, btn_h),
                             lbl_opt("Save"),
                             true,
                             false,
@@ -3292,11 +3305,10 @@ impl eframe::App for RabitApp {
                             self.save_tbt(false);
                         }
 
-                        ui.add_space(10.0);
 
                         if toolbar_icon_btn(
                             ui,
-                            Vec2::new(34.0, btn_h),
+                            Vec2::new(edit_w, btn_h),
                             lbl_opt("Info"),
                             true,
                             false,
@@ -3321,12 +3333,11 @@ impl eframe::App for RabitApp {
                                 ActiveDialog::TitleComments(self.current_editor().song.metadata.clone());
                         }
 
-                        ui.add_space(10.0);
 
                         let can_copy = self.current_editor().has_copyable_content();
                         if toolbar_icon_btn(
                             ui,
-                            Vec2::new(34.0, btn_h),
+                            Vec2::new(edit_w, btn_h),
                             lbl_opt("Cut"),
                             can_copy,
                             false,
@@ -3352,7 +3363,7 @@ impl eframe::App for RabitApp {
 
                         if toolbar_icon_btn(
                             ui,
-                            Vec2::new(34.0, btn_h),
+                            Vec2::new(edit_w, btn_h),
                             lbl_opt("Copy"),
                             can_copy,
                             false,
@@ -3379,7 +3390,7 @@ impl eframe::App for RabitApp {
                         let can_paste = self.current_editor().has_valid_clipboard();
                         if toolbar_icon_btn(
                             ui,
-                            Vec2::new(34.0, btn_h),
+                            Vec2::new(edit_w, btn_h),
                             lbl_opt("Paste"),
                             can_paste,
                             false,
@@ -3406,7 +3417,7 @@ impl eframe::App for RabitApp {
                         let can_undo = !self.current_editor().undo_stack.is_empty();
                         if toolbar_icon_btn(
                             ui,
-                            Vec2::new(34.0, btn_h),
+                            Vec2::new(edit_w, btn_h),
                             lbl_opt("Undo"),
                             can_undo,
                             false,
@@ -3433,7 +3444,7 @@ impl eframe::App for RabitApp {
                         let can_redo = !self.current_editor().redo_stack.is_empty();
                         if toolbar_icon_btn(
                             ui,
-                            Vec2::new(34.0, btn_h),
+                            Vec2::new(edit_w, btn_h),
                             lbl_opt("Redo"),
                             can_redo,
                             false,
@@ -3474,7 +3485,7 @@ impl eframe::App for RabitApp {
                             active_is_playing && self.playback_mode_all == Some(false);
                         if toolbar_icon_btn(
                             ui,
-                            Vec2::new(34.0, btn_h),
+                            Vec2::new(ctl_w, btn_h),
                             lbl_opt("Play"),
                             true,
                             play_track_active,
@@ -3537,7 +3548,7 @@ impl eframe::App for RabitApp {
 
                         if toolbar_icon_btn(
                             ui,
-                            Vec2::new(34.0, btn_h),
+                            Vec2::new(ctl_w, btn_h),
                             lbl_opt("Stop"),
                             playback.is_playing,
                             false,
@@ -3628,7 +3639,7 @@ impl eframe::App for RabitApp {
                         };
                         if toolbar_icon_btn(
                             ui,
-                            Vec2::new(34.0, btn_h),
+                            Vec2::new(ctl_w, btn_h),
                             lbl_opt("Met."),
                             true,
                             metro_on,
@@ -3661,7 +3672,7 @@ impl eframe::App for RabitApp {
                         };
                         if toolbar_icon_btn(
                             ui,
-                            Vec2::new(34.0, btn_h),
+                            Vec2::new(ctl_w, btn_h),
                             lbl_opt("Return"),
                             true,
                             rewind_on,
@@ -3697,7 +3708,7 @@ impl eframe::App for RabitApp {
                         };
                         if toolbar_icon_btn(
                             ui,
-                            Vec2::new(34.0, btn_h),
+                            Vec2::new(ctl_w, btn_h),
                             lbl_opt("Repeat"),
                             true,
                             play_repeats,
@@ -3736,7 +3747,7 @@ impl eframe::App for RabitApp {
                         };
                         let preview_resp = toolbar_icon_btn(
                             ui,
-                            Vec2::new(34.0, btn_h),
+                            Vec2::new(ctl_w, btn_h),
                             lbl_opt("Preview"),
                             true,
                             preview_on,
@@ -4320,7 +4331,10 @@ const MAC_BAR_LABEL: f32 = 11.0;
 #[cfg(target_os = "macos")]
 const MAC_BAR_LABELED_H: f32 = 44.0;
 #[cfg(target_os = "macos")]
-const MAC_BAR_LABELS_MIN_W: f32 = 1200.0;
+const MAC_BAR_LABELS_MIN_W: f32 = 1110.0;
+/// Left edge of the first label, matching the in-window menu strip.
+#[cfg(target_os = "macos")]
+const MAC_BAR_TEXT_X: f32 = 16.0;
 /// How far the rounded button groups extend past their buttons.
 #[cfg(target_os = "macos")]
 const MAC_CAPSULE_PAD: f32 = 3.0;
@@ -4347,7 +4361,7 @@ fn toolbar_icon_btn(
             .layout_no_wrap(lbl.to_string(), FontId::proportional(MAC_BAR_LABEL), label_color)
             .size()
             .x;
-        Vec2::new(size.x.max((lw + 16.0).max(53.0)), size.y)
+        Vec2::new(size.x.max(lw + 16.0), size.y)
     } else {
         size
     };
