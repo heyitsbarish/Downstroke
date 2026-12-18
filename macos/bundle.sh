@@ -31,6 +31,9 @@ cp -R macos/screenshots "$APP/Contents/Resources/"
 cp macos/icon/compiled/Assets.car macos/icon/compiled/AppIcon.icns "$APP/Contents/Resources/"
 cp LICENSE "$APP/Contents/Resources/"
 
+# Finder metadata (screenshots carry some) makes codesign fail.
+xattr -cr "$APP"
+
 # Ad-hoc signature (required to run on Apple Silicon); replace "-" with a
 # Developer ID identity to distribute.
 codesign --force --deep --sign - "$APP"

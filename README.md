@@ -13,7 +13,7 @@
 
 It is maintained independently by Barish Rocco Madanoglu, and picks up new features from Rabit as they are released. Please report Downstroke problems here, not to the Rabit project.
 
-![Downstroke's main window playing a song](macos/screenshots/main-workspace.png)
+<p align="center"><img src="macos/screenshots/main-workspace.png" width="1392" alt="Downstroke's main window playing a song"></p>
 
 ## Made for the Mac
 
@@ -37,27 +37,27 @@ It is maintained independently by Barish Rocco Madanoglu, and picks up new featu
 
 Several songs open at once:
 
-![Tab bar with four songs open](macos/screenshots/multi-tab-bar.png)
+<p align="center"><img src="macos/screenshots/multi-tab-bar.png" width="872" alt="Tab bar with four songs open"></p>
 
 Alternate-time regions show their ratio on the track:
 
-![A 3:2 triplet region on a track](macos/screenshots/alternate-time-region.png)
+<p align="center"><img src="macos/screenshots/alternate-time-region.png" width="872" alt="A 3:2 triplet region on a track"></p>
 
 All track effects in one place:
 
-![Track effects dialog](macos/screenshots/track-effects.png)
+<p align="center"><img src="macos/screenshots/track-effects.png" width="790" alt="Track effects dialog"></p>
 
 Fades and slides, with a choice of curves:
 
-![Fade and slide dialog](macos/screenshots/fade-slide-effect.png)
+<p align="center"><img src="macos/screenshots/fade-slide-effect.png" width="530" alt="Fade and slide dialog"></p>
 
 Tunings, with options for notes already on the track:
 
-![Track tuning settings](macos/screenshots/track-properties.png)
+<p align="center"><img src="macos/screenshots/track-properties.png" width="570" alt="Track tuning settings"></p>
 
 Themes you can edit and share:
 
-![Theme settings and About panel](macos/screenshots/options-themes-songs.png)
+<p align="center"><img src="macos/screenshots/options-themes-songs.png" width="905" alt="Theme settings and About panel"></p>
 
 ## Build and install
 

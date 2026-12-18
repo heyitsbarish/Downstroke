@@ -3169,8 +3169,10 @@ impl eframe::App for RabitApp {
         #[cfg(target_os = "macos")]
         {
             // Studio Toolbar (compact icon-only or labeled when enabled in General options)
-            let show_labels = self.options.display_toolbar_labels;
-            let btn_h = if show_labels { 38.0 } else { 26.0 };
+            // Below this width the labeled bar would wrap onto a second row, so show icons only.
+            let show_labels =
+                self.options.display_toolbar_labels && ctx.screen_rect().width() >= MAC_BAR_LABELS_MIN_W;
+            let btn_h = if show_labels { MAC_BAR_LABELED_H } else { 30.0 };
             let lbl_opt = |s: &'static str| show_labels.then_some(s);
             let accent_fg = ThemeColors::contrast_fg(colors.accent);
             let capsule_fill = dialogs::shade(bg_chrome, -9);
@@ -3178,8 +3180,8 @@ impl eframe::App for RabitApp {
             let paint_capsule = |ui: &egui::Ui, idx: egui::layers::ShapeIdx, start_x: f32| {
                 let r = ui.min_rect();
                 let rect = Rect::from_min_max(
-                    Pos2::new(start_x - 3.0, r.center().y - btn_h * 0.5 - 3.0),
-                    Pos2::new(ui.cursor().min.x - ui.spacing().item_spacing.x + 3.0, r.center().y + btn_h * 0.5 + 3.0),
+                    Pos2::new(start_x - 3.0, r.center().y - btn_h * 0.5 - MAC_CAPSULE_PAD),
+                    Pos2::new(ui.cursor().min.x - ui.spacing().item_spacing.x + 3.0, r.center().y + btn_h * 0.5 + MAC_CAPSULE_PAD),
                 );
                 ui.painter().set(
                     idx,
@@ -3192,7 +3194,13 @@ impl eframe::App for RabitApp {
                 .frame(
                     egui::Frame::new()
                         .fill(bg_chrome)
-                        .inner_margin(egui::Margin::symmetric(12, 6)),
+                        .inner_margin(egui::Margin {
+                            left: 12,
+                            right: 12,
+                            top: 6,
+                            // Extra room between the button groups and the open tabs.
+                            bottom: 12,
+                        }),
                 )
                 .show(ctx, |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -3200,7 +3208,7 @@ impl eframe::App for RabitApp {
 
                         if toolbar_icon_btn(
                             ui,
-                            Vec2::new(30.0, btn_h),
+                            Vec2::new(34.0, btn_h),
                             lbl_opt("New"),
                             true,
                             false,
@@ -3214,7 +3222,7 @@ impl eframe::App for RabitApp {
                                     rect.center(),
                                     Align2::CENTER_CENTER,
                                     icon::FILE_PLUS,
-                                    FontId::proportional(15.0),
+                                    FontId::proportional(MAC_BAR_ICON),
                                     icon_fg,
                                 );
                             },
@@ -3231,7 +3239,7 @@ impl eframe::App for RabitApp {
                         let open_tint = Color32::from_rgb(0xEB, 0xE6, 0xA9);
                         if toolbar_icon_btn(
                             ui,
-                            Vec2::new(30.0, btn_h),
+                            Vec2::new(34.0, btn_h),
                             lbl_opt("Open"),
                             true,
                             false,
@@ -3245,7 +3253,7 @@ impl eframe::App for RabitApp {
                                     p,
                                     rect.center(),
                                     icon::FOLDER_OPEN,
-                                    15.0,
+                                    MAC_BAR_ICON,
                                     open_tint,
                                     true,
                                 );
@@ -3259,7 +3267,7 @@ impl eframe::App for RabitApp {
                         let save_tint = Color32::from_rgb(0x54, 0x54, 0xE9);
                         if toolbar_icon_btn(
                             ui,
-                            Vec2::new(30.0, btn_h),
+                            Vec2::new(34.0, btn_h),
                             lbl_opt("Save"),
                             true,
                             false,
@@ -3273,7 +3281,7 @@ impl eframe::App for RabitApp {
                                     p,
                                     rect.center(),
                                     icon::FLOPPY_DISK,
-                                    15.0,
+                                    MAC_BAR_ICON,
                                     save_tint,
                                     false,
                                 );
@@ -3288,7 +3296,7 @@ impl eframe::App for RabitApp {
 
                         if toolbar_icon_btn(
                             ui,
-                            Vec2::new(30.0, btn_h),
+                            Vec2::new(34.0, btn_h),
                             lbl_opt("Info"),
                             true,
                             false,
@@ -3302,7 +3310,7 @@ impl eframe::App for RabitApp {
                                     rect.center(),
                                     Align2::CENTER_CENTER,
                                     icon::NOTE_PENCIL,
-                                    FontId::proportional(15.0),
+                                    FontId::proportional(MAC_BAR_ICON),
                                     icon_fg,
                                 );
                             },
@@ -3318,7 +3326,7 @@ impl eframe::App for RabitApp {
                         let can_copy = self.current_editor().has_copyable_content();
                         if toolbar_icon_btn(
                             ui,
-                            Vec2::new(30.0, btn_h),
+                            Vec2::new(34.0, btn_h),
                             lbl_opt("Cut"),
                             can_copy,
                             false,
@@ -3332,7 +3340,7 @@ impl eframe::App for RabitApp {
                                     rect.center(),
                                     Align2::CENTER_CENTER,
                                     icon::SCISSORS,
-                                    FontId::proportional(15.0),
+                                    FontId::proportional(MAC_BAR_ICON),
                                     if en { icon_fg } else { disabled_fg },
                                 );
                             },
@@ -3344,7 +3352,7 @@ impl eframe::App for RabitApp {
 
                         if toolbar_icon_btn(
                             ui,
-                            Vec2::new(30.0, btn_h),
+                            Vec2::new(34.0, btn_h),
                             lbl_opt("Copy"),
                             can_copy,
                             false,
@@ -3358,7 +3366,7 @@ impl eframe::App for RabitApp {
                                     rect.center(),
                                     Align2::CENTER_CENTER,
                                     icon::COPY,
-                                    FontId::proportional(15.0),
+                                    FontId::proportional(MAC_BAR_ICON),
                                     if en { icon_fg } else { disabled_fg },
                                 );
                             },
@@ -3371,7 +3379,7 @@ impl eframe::App for RabitApp {
                         let can_paste = self.current_editor().has_valid_clipboard();
                         if toolbar_icon_btn(
                             ui,
-                            Vec2::new(30.0, btn_h),
+                            Vec2::new(34.0, btn_h),
                             lbl_opt("Paste"),
                             can_paste,
                             false,
@@ -3385,7 +3393,7 @@ impl eframe::App for RabitApp {
                                     rect.center(),
                                     Align2::CENTER_CENTER,
                                     icon::CLIPBOARD,
-                                    FontId::proportional(15.0),
+                                    FontId::proportional(MAC_BAR_ICON),
                                     if en { icon_fg } else { disabled_fg },
                                 );
                             },
@@ -3398,7 +3406,7 @@ impl eframe::App for RabitApp {
                         let can_undo = !self.current_editor().undo_stack.is_empty();
                         if toolbar_icon_btn(
                             ui,
-                            Vec2::new(30.0, btn_h),
+                            Vec2::new(34.0, btn_h),
                             lbl_opt("Undo"),
                             can_undo,
                             false,
@@ -3412,7 +3420,7 @@ impl eframe::App for RabitApp {
                                     rect.center(),
                                     Align2::CENTER_CENTER,
                                     icon::ARROW_COUNTER_CLOCKWISE,
-                                    FontId::proportional(15.0),
+                                    FontId::proportional(MAC_BAR_ICON),
                                     if en { icon_fg } else { disabled_fg },
                                 );
                             },
@@ -3425,7 +3433,7 @@ impl eframe::App for RabitApp {
                         let can_redo = !self.current_editor().redo_stack.is_empty();
                         if toolbar_icon_btn(
                             ui,
-                            Vec2::new(30.0, btn_h),
+                            Vec2::new(34.0, btn_h),
                             lbl_opt("Redo"),
                             can_redo,
                             false,
@@ -3439,7 +3447,7 @@ impl eframe::App for RabitApp {
                                     rect.center(),
                                     Align2::CENTER_CENTER,
                                     icon::ARROW_CLOCKWISE,
-                                    FontId::proportional(15.0),
+                                    FontId::proportional(MAC_BAR_ICON),
                                     if en { icon_fg } else { disabled_fg },
                                 );
                             },
@@ -3466,7 +3474,7 @@ impl eframe::App for RabitApp {
                             active_is_playing && self.playback_mode_all == Some(false);
                         if toolbar_icon_btn(
                             ui,
-                            Vec2::new(30.0, btn_h),
+                            Vec2::new(34.0, btn_h),
                             lbl_opt("Play"),
                             true,
                             play_track_active,
@@ -3480,7 +3488,7 @@ impl eframe::App for RabitApp {
                                     rect.center(),
                                     Align2::CENTER_CENTER,
                                     icon::PLAY,
-                                    FontId::proportional(15.0),
+                                    FontId::proportional(MAC_BAR_ICON),
                                     if play_track_active { green_play } else { icon_fg },
                                 );
                             },
@@ -3494,7 +3502,7 @@ impl eframe::App for RabitApp {
                             active_is_playing && self.playback_mode_all == Some(true);
                         if toolbar_icon_btn(
                             ui,
-                            Vec2::new(36.0, btn_h),
+                            Vec2::new(42.0, btn_h),
                             lbl_opt("Play All"),
                             true,
                             play_all_active,
@@ -3507,17 +3515,17 @@ impl eframe::App for RabitApp {
                                 let c = rect.center();
                                 let col = if play_all_active { green_play } else { icon_fg };
                                 p.text(
-                                    Pos2::new(c.x - 4.0, c.y),
+                                    Pos2::new(c.x - 4.7, c.y),
                                     Align2::CENTER_CENTER,
                                     icon::PLAY,
-                                    FontId::proportional(13.5),
+                                    FontId::proportional(MAC_BAR_ICON * 0.9),
                                     col,
                                 );
                                 p.text(
-                                    Pos2::new(c.x + 4.0, c.y),
+                                    Pos2::new(c.x + 4.7, c.y),
                                     Align2::CENTER_CENTER,
                                     icon::PLAY,
-                                    FontId::proportional(13.5),
+                                    FontId::proportional(MAC_BAR_ICON * 0.9),
                                     col,
                                 );
                             },
@@ -3529,7 +3537,7 @@ impl eframe::App for RabitApp {
 
                         if toolbar_icon_btn(
                             ui,
-                            Vec2::new(30.0, btn_h),
+                            Vec2::new(34.0, btn_h),
                             lbl_opt("Stop"),
                             playback.is_playing,
                             false,
@@ -3543,7 +3551,7 @@ impl eframe::App for RabitApp {
                                     rect.center(),
                                     Align2::CENTER_CENTER,
                                     icon::STOP,
-                                    FontId::proportional(15.0),
+                                    FontId::proportional(MAC_BAR_ICON),
                                     if en { icon_fg } else { disabled_fg },
                                 );
                             },
@@ -3620,7 +3628,7 @@ impl eframe::App for RabitApp {
                         };
                         if toolbar_icon_btn(
                             ui,
-                            Vec2::new(30.0, btn_h),
+                            Vec2::new(34.0, btn_h),
                             lbl_opt("Met."),
                             true,
                             metro_on,
@@ -3635,7 +3643,7 @@ impl eframe::App for RabitApp {
                                     rect.center(),
                                     Align2::CENTER_CENTER,
                                     icon::METRONOME,
-                                    FontId::proportional(15.0),
+                                    FontId::proportional(MAC_BAR_ICON),
                                     col,
                                 );
                             },
@@ -3653,7 +3661,7 @@ impl eframe::App for RabitApp {
                         };
                         if toolbar_icon_btn(
                             ui,
-                            Vec2::new(30.0, btn_h),
+                            Vec2::new(34.0, btn_h),
                             lbl_opt("Return"),
                             true,
                             rewind_on,
@@ -3668,7 +3676,7 @@ impl eframe::App for RabitApp {
                                     rect.center(),
                                     Align2::CENTER_CENTER,
                                     icon::SKIP_BACK,
-                                    FontId::proportional(15.0),
+                                    FontId::proportional(MAC_BAR_ICON),
                                     col,
                                 );
                             },
@@ -3689,7 +3697,7 @@ impl eframe::App for RabitApp {
                         };
                         if toolbar_icon_btn(
                             ui,
-                            Vec2::new(30.0, btn_h),
+                            Vec2::new(34.0, btn_h),
                             lbl_opt("Repeat"),
                             true,
                             play_repeats,
@@ -3704,7 +3712,7 @@ impl eframe::App for RabitApp {
                                     rect.center(),
                                     Align2::CENTER_CENTER,
                                     icon::ARROWS_COUNTER_CLOCKWISE,
-                                    FontId::proportional(15.0),
+                                    FontId::proportional(MAC_BAR_ICON),
                                     col,
                                 );
                             },
@@ -3728,7 +3736,7 @@ impl eframe::App for RabitApp {
                         };
                         let preview_resp = toolbar_icon_btn(
                             ui,
-                            Vec2::new(30.0, btn_h),
+                            Vec2::new(34.0, btn_h),
                             lbl_opt("Preview"),
                             true,
                             preview_on,
@@ -3744,7 +3752,7 @@ impl eframe::App for RabitApp {
                                     rect.center(),
                                     Align2::CENTER_CENTER,
                                     g,
-                                    FontId::proportional(15.0),
+                                    FontId::proportional(MAC_BAR_ICON),
                                     col,
                                 );
                             },
@@ -4304,6 +4312,19 @@ fn toolbar_icon_btn(
     resp.on_hover_text(tooltip)
 }
 
+/// Control bar sizes (points).
+#[cfg(target_os = "macos")]
+const MAC_BAR_ICON: f32 = 17.5;
+#[cfg(target_os = "macos")]
+const MAC_BAR_LABEL: f32 = 11.0;
+#[cfg(target_os = "macos")]
+const MAC_BAR_LABELED_H: f32 = 44.0;
+#[cfg(target_os = "macos")]
+const MAC_BAR_LABELS_MIN_W: f32 = 1200.0;
+/// How far the rounded button groups extend past their buttons.
+#[cfg(target_os = "macos")]
+const MAC_CAPSULE_PAD: f32 = 3.0;
+
 /// macOS: Logic Pro control-bar button (borderless, soft hover, lit when on).
 #[cfg(target_os = "macos")]
 #[allow(clippy::too_many_arguments)]
@@ -4323,10 +4344,10 @@ fn toolbar_icon_btn(
     let actual_size = if let Some(lbl) = label {
         let lw = ui
             .painter()
-            .layout_no_wrap(lbl.to_string(), FontId::proportional(9.5), label_color)
+            .layout_no_wrap(lbl.to_string(), FontId::proportional(MAC_BAR_LABEL), label_color)
             .size()
             .x;
-        Vec2::new(size.x.max((lw + 14.0).max(46.0)), size.y.max(38.0))
+        Vec2::new(size.x.max((lw + 16.0).max(53.0)), size.y)
     } else {
         size
     };
@@ -4350,14 +4371,14 @@ fn toolbar_icon_btn(
     if let Some(lbl) = label {
         let icon_rect = Rect::from_min_max(
             Pos2::new(rect.left(), rect.top() + 2.0),
-            Pos2::new(rect.right(), rect.bottom() - 14.0),
+            Pos2::new(rect.right(), rect.bottom() - 16.0),
         );
         paint_glyph(ui.painter(), icon_rect, enabled);
         ui.painter().text(
-            Pos2::new(rect.center().x, rect.bottom() - 7.5),
+            Pos2::new(rect.center().x, rect.bottom() - 9.0),
             Align2::CENTER_CENTER,
             lbl,
-            FontId::proportional(9.5),
+            FontId::proportional(MAC_BAR_LABEL),
             label_color,
         );
     } else {
@@ -4375,10 +4396,12 @@ fn paint_duotone_icon(
     is_folder: bool,
 ) {
     let fill_color = Color32::from_rgba_unmultiplied(tint.r(), tint.g(), tint.b(), 64);
+    // macOS draws these icons larger, so the tinted backing scales with them.
+    let k = if cfg!(target_os = "macos") { size / 15.0 } else { 1.0 };
     let fill_rect = if is_folder {
-        Rect::from_center_size(Pos2::new(center.x, center.y + 1.5), Vec2::new(10.5, 7.0))
+        Rect::from_center_size(Pos2::new(center.x, center.y + 1.5 * k), Vec2::new(10.5, 7.0) * k)
     } else {
-        Rect::from_center_size(center, Vec2::new(9.5, 9.5))
+        Rect::from_center_size(center, Vec2::new(9.5, 9.5) * k)
     };
     painter.rect_filled(fill_rect, CornerRadius::same(2), fill_color);
     painter.text(
@@ -4607,8 +4630,9 @@ fn lcd_display(
     text: Color32,
     muted: Color32,
 ) -> egui::Response {
-    let h = height.max(30.0);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(156.0, h), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(176.0, height), Sense::click());
+    // Same height as the button groups on either side.
+    let h = height + MAC_CAPSULE_PAD * 2.0;
     let border = if resp.hovered() { dialogs::shade(stroke, 40) } else { stroke };
     let p = ui.painter();
     let lcd = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), h));
@@ -4616,10 +4640,14 @@ fn lcd_display(
     p.rect_stroke(lcd, CornerRadius::same(7), Stroke::new(1.0_f32, border), StrokeKind::Inside);
     let split = lcd.left() + lcd.width() * 0.42;
     p.vline(split, (lcd.top() + 6.0)..=(lcd.bottom() - 6.0), Stroke::new(1.0_f32, stroke));
-    let num_y = lcd.top() + h * 0.40;
-    let cap_y = lcd.bottom() - 7.5;
-    let num_font = FontId::proportional(16.0);
-    let cap_font = FontId::proportional(8.5);
+    // Smaller type when the bar is icon-only, so the numbers clear their captions.
+    let compact = height < MAC_BAR_LABELED_H;
+    let (num_size, cap_size, num_pos, cap_inset) =
+        if compact { (15.5, 8.5, 0.36, 8.5) } else { (18.5, 10.0, 0.40, 11.0) };
+    let num_y = lcd.top() + h * num_pos;
+    let cap_y = lcd.bottom() - cap_inset;
+    let num_font = FontId::proportional(num_size);
+    let cap_font = FontId::proportional(cap_size);
     let bar_x = (lcd.left() + split) * 0.5;
     let tempo_x = (split + lcd.right()) * 0.5;
     p.text(Pos2::new(bar_x, num_y), Align2::CENTER_CENTER, bar.to_string(), num_font.clone(), text);
