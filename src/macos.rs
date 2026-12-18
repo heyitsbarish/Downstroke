@@ -28,7 +28,7 @@ pub struct OpenDocsIvars {
 
 define_class!(
     #[unsafe(super(NSObject))]
-    #[name = "RabitOpenDocumentsHandler"]
+    #[name = "DownstrokeOpenDocumentsHandler"]
     #[ivars = OpenDocsIvars]
     pub struct OpenDocsHandler;
 

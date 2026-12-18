@@ -5,15 +5,17 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Rabit</string>
+	<string>Downstroke</string>
 	<key>CFBundleName</key>
-	<string>Rabit</string>
+	<string>Downstroke</string>
 	<key>CFBundleExecutable</key>
-	<string>rabit</string>
+	<string>downstroke</string>
 	<key>CFBundleIdentifier</key>
-	<string>io.github.roph.rabit</string>
+	<string>io.github.heyitsbarish.downstroke</string>
 	<key>CFBundleIconFile</key>
-	<string>Rabit</string>
+	<string>AppIcon</string>
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -37,7 +39,7 @@
 	<key>NSRequiresAquaSystemAppearance</key>
 	<false/>
 	<key>NSHumanReadableCopyright</key>
-	<string>Rabit — TabIt-compatible tablature editor</string>
+	<string>Copyright © 2026 Barish Rocco Madanoglu. Based on Rabit, copyright © 2026 Roph (MIT License).</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
@@ -48,7 +50,7 @@
 			<key>LSHandlerRank</key>
 			<string>Owner</string>
 			<key>CFBundleTypeIconFile</key>
-			<string>Rabit</string>
+			<string>AppIcon</string>
 			<key>LSItemContentTypes</key>
 			<array>
 				<string>net.tabit.tbt</string>
@@ -67,7 +69,7 @@
 				<string>public.data</string>
 			</array>
 			<key>UTTypeIconFile</key>
-			<string>Rabit</string>
+			<string>AppIcon</string>
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key>

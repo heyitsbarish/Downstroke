@@ -1,0 +1,8 @@
+# Statically link the MSVC C runtime so release binaries are standalone portable
+# executables that run on clean Windows 10/11 PCs without requiring the
+# Visual C++ Redistributable (vcredist).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

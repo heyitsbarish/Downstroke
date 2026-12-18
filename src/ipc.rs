@@ -101,7 +101,6 @@ mod windows_impl {
     const PIPE_TYPE_BYTE: u32 = 0x0000_0000;
     const PIPE_READMODE_BYTE: u32 = 0x0000_0000;
     const PIPE_WAIT: u32 = 0x0000_0000;
-    const PIPE_UNLIMITED_INSTANCES: u32 = 255;
     const INVALID_HANDLE_VALUE: isize = -1;
     const ERROR_PIPE_CONNECTED: u32 = 535;
     const SW_RESTORE: i32 = 9;
@@ -153,18 +152,18 @@ mod windows_impl {
 
     pub fn startup_or_forward(cli_paths: &[PathBuf]) -> InstanceStartup {
         let mutex_name = to_wide("Local\\RabitSingleInstanceMutex");
-        let handle = unsafe { CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr()) };
+        let mut handle = unsafe { CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr()) };
         let already = unsafe { GetLastError() == ERROR_ALREADY_EXISTS };
 
         if handle != 0 && already {
             unsafe {
                 let _ = CloseHandle(handle);
             }
+            handle = 0;
             if send_to_existing(cli_paths) {
                 return InstanceStartup::ForwardedToExisting;
             }
             // If forwarding failed (e.g. stale startup race), continue gracefully
-            let _ = handle;
         }
 
         let (tx, rx) = mpsc::channel();
@@ -227,14 +226,16 @@ mod windows_impl {
     }
 
     fn run_pipe_server(tx: mpsc::Sender<IpcCommand>, ctx_slot: Arc<Mutex<Option<egui::Context>>>) {
+        const PIPE_REJECT_REMOTE_CLIENTS: u32 = 0x0000_0008;
+        const MAX_IPC_BYTES: usize = 1024 * 1024;
         let pipe_w = to_wide(PIPE_PATH_STR);
         loop {
             let h_pipe = unsafe {
                 CreateNamedPipeW(
                     pipe_w.as_ptr(),
                     PIPE_ACCESS_INBOUND,
-                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                    PIPE_UNLIMITED_INSTANCES,
+                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                    16,
                     0,
                     8192,
                     0,
@@ -268,7 +269,12 @@ mod windows_impl {
                     if ok == 0 || bytes_read == 0 {
                         break;
                     }
-                    raw.extend_from_slice(&buf[..bytes_read as usize]);
+                    let remaining = MAX_IPC_BYTES.saturating_sub(raw.len());
+                    if remaining == 0 {
+                        break;
+                    }
+                    let take = (bytes_read as usize).min(remaining);
+                    raw.extend_from_slice(&buf[..take]);
                 }
 
                 let text = String::from_utf8_lossy(&raw);

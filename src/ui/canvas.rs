@@ -215,6 +215,10 @@ pub fn render_tab_canvas(
     let num_color = ThemeColors::c(colors.numbers);
     let eff_color = ThemeColors::c(colors.effects);
     let fx_color = ThemeColors::c(colors.track_effects);
+    let draw_fx_box = options.active_draw_track_effect_box();
+    let (fx_box_fill, fx_box_letter, fx_box_border) =
+        ThemeColors::track_effect_box_colors(colors.track_effects, colors.background);
+    let playhead_color = ThemeColors::c(colors.playback_line);
     let text_line_color = ThemeColors::c(colors.blank_line_text);
     let hi_color = ThemeColors::c(colors.note_highlight);
     let accent_color = ThemeColors::c(colors.accent);
@@ -650,7 +654,7 @@ pub fn render_tab_canvas(
                     if px >= clip.left() && px <= clip.right() {
                         body_painter.line_segment(
                             [Pos2::new(px, origin.y + tl.y_top), Pos2::new(px, origin.y + tl.y_bottom)],
-                            Stroke::new(2.0_f32, Color32::from_rgba_unmultiplied(56, 217, 192, 200)),
+                            Stroke::new(2.0_f32, ThemeColors::ca(colors.playback_line, 215)),
                         );
                     }
                 }
@@ -800,17 +804,21 @@ pub fn render_tab_canvas(
                                 fx_center,
                                 Vec2::new((sp_l.w - 3.0).clamp(11.0 * zoom, 15.0 * zoom), fx_row_h - 2.0),
                             );
-                            body_painter.rect_filled(
-                                fx_rect,
-                                CornerRadius::same(2),
-                                ThemeColors::ca(colors.track_effects, 36),
-                            );
+                            if draw_fx_box {
+                                body_painter.rect(
+                                    fx_rect,
+                                    CornerRadius::same(2),
+                                    fx_box_fill,
+                                    Stroke::new(1.0_f32, fx_box_border),
+                                    StrokeKind::Inside,
+                                );
+                            }
                             body_painter.text(
                                 fx_center,
                                 Align2::CENTER_CENTER,
                                 sym.to_string(),
                                 FontId::monospace(small_font),
-                                fx_color,
+                                if draw_fx_box { fx_box_letter } else { fx_color },
                             );
 
                             if tl.expand_t > 0.5 {
@@ -1286,7 +1294,7 @@ pub fn render_tab_canvas(
                         Pos2::new(px, ruler_rect.bottom() - mark_h),
                         Pos2::new(px, ruler_rect.bottom()),
                     ],
-                    Stroke::new(2.5_f32, fx_color),
+                    Stroke::new(2.5_f32, playhead_color),
                 );
             }
         }

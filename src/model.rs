@@ -294,19 +294,17 @@ impl Track {
         }
     }
 
-    /// Returns `(standard_or_midi_label, semitone_offset_from_kind_default)` for TabIt-style tuning rows.
+    /// Returns `(open_note_or_midi_label, tabit_octave_offset)` for TabIt-style tuning rows.
+    /// TabIt shows the actual open-string note name and its octave offset relative to
+    /// standard guitar middle-low octaves (`E2..B2 -> 0`, `C3..B3 -> +1`, `C0 -> -3`, `G10 -> +7`).
     pub fn tuning_display_pair(&self, logical_string: usize) -> (String, i8) {
-        let base_off = self.instrument_kind.default_tuning().get(logical_string).copied().unwrap_or(0);
-        let cur_off = self.tuning.get(logical_string).copied().unwrap_or(0);
-        let rel = cur_off.saturating_sub(base_off);
         let pitch = self.open_string_midi(logical_string).clamp(0, 127) as u8;
         if self.display_midi_notes {
-            (pitch.to_string(), rel)
+            (pitch.to_string(), 0)
         } else {
-            let std_pitch = (OPEN_STRING_TO_MIDI_NOTE.get(logical_string).copied().unwrap_or(0)
-                + base_off as i16)
-                .clamp(0, 127) as u8;
-            (midi_note_name(std_pitch, false).0.to_string(), rel)
+            let name = midi_note_name(pitch, false).0.to_string();
+            let oct_offset = ((i32::from(pitch) / 12) - 3) as i8;
+            (name, oct_offset)
         }
     }
 
@@ -854,11 +852,32 @@ pub fn gm_drum_kit_name(program: u8) -> Option<&'static str> {
         .map(|&(_, name)| name)
 }
 
+// Instrument icons missing from the emoji font bundled with egui. Windows falls back to
+// Segoe UI Emoji; macOS has no outline emoji font, so it uses Phosphor icons instead.
+#[cfg(not(target_os = "macos"))]
+mod instrument_icons {
+    pub const ICON_MIXER: &str = "🎛️";
+    pub const ICON_DRUM: &str = "🥁";
+    pub const ICON_WOOD: &str = "🪵";
+    pub const ICON_ACCORDION: &str = "🪗";
+    pub const ICON_RAIN: &str = "🌧️";
+}
+#[cfg(target_os = "macos")]
+mod instrument_icons {
+    use egui_phosphor::regular;
+    pub const ICON_MIXER: &str = regular::SLIDERS;
+    pub const ICON_DRUM: &str = regular::CYLINDER;
+    pub const ICON_WOOD: &str = regular::MUSIC_NOTES;
+    pub const ICON_ACCORDION: &str = regular::PIANO_KEYS;
+    pub const ICON_RAIN: &str = regular::CLOUD_RAIN;
+}
+use instrument_icons::*;
+
 pub fn gm_drum_kit_emoji(program: u8) -> &'static str {
     match program {
-        24 | 25 => "🎛️",
+        24 | 25 => ICON_MIXER,
         56 => "💥",
-        _ => "🥁",
+        _ => ICON_DRUM,
     }
 }
 
@@ -869,11 +888,11 @@ pub fn gm_instrument_emoji(program: u8) -> &'static str {
         // 8..=15 Chromatic Percussion
         8 | 9 | 14 => "🔔",
         10 | 11 => "🎶",
-        12 | 13 => "🪵",
+        12 | 13 => ICON_WOOD,
         15 => "🎵",
         // 16..=23 Organ
         16..=20 => "🎹",
-        21 | 23 => "🪗",
+        21 | 23 => ICON_ACCORDION,
         22 => "👄",
         // 24..=31 Guitar (paired emoji format)
         24 => "🎸",
@@ -887,11 +906,11 @@ pub fn gm_instrument_emoji(program: u8) -> &'static str {
         // 32..=39 Bass
         32 => "🎻",
         33..=37 => "🎸",
-        38 | 39 => "🎛️",
+        38 | 39 => ICON_MIXER,
         // 40..=47 Strings
         40..=45 => "🎻",
         46 => "🎶",
-        47 => "🥁",
+        47 => ICON_DRUM,
         // 48..=55 Ensemble
         48..=51 => "🎻",
         52..=54 => "🎤",
@@ -904,11 +923,11 @@ pub fn gm_instrument_emoji(program: u8) -> &'static str {
         // 72..=79 Pipe
         72..=79 => "🎶",
         // 80..=87 Synth Lead
-        80..=87 => "🎛️",
+        80..=87 => ICON_MIXER,
         // 88..=95 Synth Pad
         88..=95 => "🌌",
         // 96..=103 Synth Effects
-        96 => "🌧️",
+        96 => ICON_RAIN,
         97 => "🎬",
         98 => "💎",
         99 => "☁️",
@@ -923,7 +942,7 @@ pub fn gm_instrument_emoji(program: u8) -> &'static str {
         111 => "🎵",
         // 112..=119 Percussive
         112 | 113 | 119 => "🔔",
-        114..=118 => "🥁",
+        114..=118 => ICON_DRUM,
         // 120..=127 Sound Effects
         120 => "🎸",
         121 => "💨",

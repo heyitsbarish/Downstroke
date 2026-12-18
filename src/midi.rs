@@ -9,7 +9,9 @@ use crate::apple_synth::AppleSynth;
 use midir::{MidiOutput, MidiOutputConnection};
 use std::collections::BTreeMap;
 #[cfg(not(target_os = "macos"))]
-use std::fs::{File, OpenOptions};
+use std::fs::File;
+#[cfg(target_os = "windows")]
+use std::fs::OpenOptions;
 #[cfg(not(target_os = "macos"))]
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,6 +47,12 @@ fn wait_rsynth_pipe_ready(timeout_ms: u32) -> bool {
     unsafe { WaitNamedPipeW(wide.as_ptr(), timeout_ms) != 0 }
 }
 
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn is_rsynth_virtual_midi_port(name: &str) -> bool {
+    let trimmed = name.trim();
+    trimmed == "rSynth" || trimmed.starts_with("rSynth:")
+}
+
 #[cfg(not(target_os = "macos"))]
 pub fn probe_rsynth_pipe() -> bool {
     #[cfg(target_os = "windows")]
@@ -67,7 +75,16 @@ pub fn probe_rsynth_pipe() -> bool {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        false
+        let Ok(midi_out) = MidiOutput::new("Rabit-Probe") else {
+            return false;
+        };
+        midi_out.ports().iter().any(|p| {
+            midi_out
+                .port_name(p)
+                .ok()
+                .map(|n| is_rsynth_virtual_midi_port(&n))
+                .unwrap_or(false)
+        })
     }
 }
 
@@ -200,9 +217,13 @@ impl MidiEngine {
                 name: RSYNTH_PIPE_PORT_NAME.to_string(),
             });
         }
-        if let Ok(midi_out) = MidiOutput::new("Rabit-Enum") {
+        if let Ok(midi_out) = MidiOutput::new("Downstroke-Enum") {
             for p in midi_out.ports() {
                 if let Ok(name) = midi_out.port_name(&p) {
+                    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                    if is_rsynth_virtual_midi_port(&name) {
+                        continue;
+                    }
                     let index = list.len();
                     list.push(MidiPortInfo { index, name });
                 }
@@ -278,44 +299,71 @@ impl MidiEngine {
 
         #[cfg(not(target_os = "macos"))]
         if preferred_name == RSYNTH_PIPE_PORT_NAME {
-            if !probe_rsynth_pipe() {
-                return Err(format!(
-                    "Could not detect {RSYNTH_PIPE_PORT_NAME} ({RSYNTH_PIPE_PATH}). Start rSynth or switch to the default MIDI output."
-                ));
-            }
-            let mut last_err = None;
-            for attempt in 0..6 {
-                match OpenOptions::new().write(true).open(RSYNTH_PIPE_PATH) {
-                    Ok(file) => {
-                        if let Ok(mut guard) = self.conn.lock() {
-                            *guard = Some(ActiveOutput::Pipe(file));
+            #[cfg(target_os = "windows")]
+            {
+                if !probe_rsynth_pipe() {
+                    return Err(format!(
+                        "Could not detect {RSYNTH_PIPE_PORT_NAME} ({RSYNTH_PIPE_PATH}). Start rSynth or switch to the default MIDI output."
+                    ));
+                }
+                let mut last_err = None;
+                for attempt in 0..6 {
+                    match OpenOptions::new().write(true).open(RSYNTH_PIPE_PATH) {
+                        Ok(file) => {
+                            if let Ok(mut guard) = self.conn.lock() {
+                                *guard = Some(ActiveOutput::Pipe(file));
+                            }
+                            self.selected_port_name = RSYNTH_PIPE_PORT_NAME.to_string();
+                            return Ok(RSYNTH_PIPE_PORT_NAME.to_string());
                         }
-                        self.selected_port_name = RSYNTH_PIPE_PORT_NAME.to_string();
-                        return Ok(RSYNTH_PIPE_PORT_NAME.to_string());
-                    }
-                    Err(e) => {
-                        let is_busy = e.raw_os_error() == Some(231)
-                            || e.kind() == std::io::ErrorKind::WouldBlock;
-                        last_err = Some(e);
-                        if is_busy && attempt < 5 {
-                            #[cfg(target_os = "windows")]
-                            let _ = wait_rsynth_pipe_ready(150);
-                            thread::sleep(Duration::from_millis(12));
-                            continue;
+                        Err(e) => {
+                            let is_busy = e.raw_os_error() == Some(231)
+                                || e.kind() == std::io::ErrorKind::WouldBlock;
+                            last_err = Some(e);
+                            if is_busy && attempt < 5 {
+                                let _ = wait_rsynth_pipe_ready(150);
+                                thread::sleep(Duration::from_millis(12));
+                                continue;
+                            }
+                            break;
                         }
-                        break;
                     }
                 }
+                let err_desc = last_err
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| "unknown error".to_string());
+                return Err(format!(
+                    "Could not connect to {RSYNTH_PIPE_PORT_NAME} ({RSYNTH_PIPE_PATH}): {err_desc}. Start rSynth first."
+                ));
             }
-            let err_desc = last_err
-                .map(|e| e.to_string())
-                .unwrap_or_else(|| "unknown error".to_string());
-            return Err(format!(
-                "Could not connect to {RSYNTH_PIPE_PORT_NAME} ({RSYNTH_PIPE_PATH}): {err_desc}. Start rSynth first."
-            ));
+            #[cfg(not(target_os = "windows"))]
+            {
+                let midi_out = MidiOutput::new("Downstroke")
+                    .map_err(|e| format!("Could not initialize MIDI output: {e}"))?;
+                let matched = midi_out.ports().into_iter().find(|p| {
+                    midi_out
+                        .port_name(p)
+                        .ok()
+                        .map(|n| is_rsynth_virtual_midi_port(&n))
+                        .unwrap_or(false)
+                });
+                let Some(port) = matched else {
+                    return Err(format!(
+                        "Could not detect {RSYNTH_PIPE_PORT_NAME} virtual MIDI port. Start rSynth or switch to another MIDI output."
+                    ));
+                };
+                let conn = midi_out
+                    .connect(&port, "rabit-rsynth")
+                    .map_err(|e| format!("Failed connecting to {RSYNTH_PIPE_PORT_NAME}: {e}"))?;
+                if let Ok(mut guard) = self.conn.lock() {
+                    *guard = Some(ActiveOutput::Midir(conn));
+                }
+                self.selected_port_name = RSYNTH_PIPE_PORT_NAME.to_string();
+                return Ok(RSYNTH_PIPE_PORT_NAME.to_string());
+            }
         }
 
-        let midi_out = MidiOutput::new("Rabit")
+        let midi_out = MidiOutput::new("Downstroke")
             .map_err(|e| format!("Could not initialize MIDI output: {e}"))?;
         let ports = midi_out.ports();
         if ports.is_empty() {
@@ -360,7 +408,7 @@ impl MidiEngine {
             .port_name(chosen)
             .unwrap_or_else(|_| "MIDI Output".to_string());
         let connection = midi_out
-            .connect(chosen, "rabit-midi-out")
+            .connect(chosen, "downstroke-midi-out")
             .map_err(|e| format!("Failed to open MIDI device '{chosen_name}': {e}"))?;
 
         if let Ok(mut guard) = self.conn.lock() {

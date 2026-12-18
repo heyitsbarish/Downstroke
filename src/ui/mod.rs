@@ -16,16 +16,16 @@ use crate::midi2tab::{
     convert_smf_to_song, inspect_smf_tracks, ConversionStatus, MidiImportSettings, MAX_RABIT_TRACKS,
 };
 use crate::model::{
-    string_effect_from_char, track_fx, track_instrument_emoji, tuning_presets_for, InstrumentKind,
-    Song, Track, MUTED_STRING, STOPPED_STRING,
+    string_effect_from_char, track_fx, track_instrument_emoji, InstrumentKind, Song, Track,
+    MUTED_STRING, STOPPED_STRING,
 };
 use crate::tbt::{dump_tbt_debug_report, export_ascii_text, parse_tbt_file, write_tbt_file};
 use crate::theme::{AppOptions, ThemeColors};
 use canvas::{render_tab_canvas, CanvasAction, CanvasScrollState};
 use dialogs::{
-    apply_theme_to_egui, render_active_dialog, ActiveDialog, AtrMode, ControllerChoice,
-    DialogAction, HelperTab, ImportMidiRow, ImportMidiState, ImportRowDest, OptionsTab,
-    TrackPropTab,
+    apply_theme_to_egui, match_tuning_preset_name, render_active_dialog, ActiveDialog, AtrMode,
+    ControllerChoice, DialogAction, HelperTab, ImportMidiRow, ImportMidiState, ImportRowDest,
+    OptionsTab, TrackPropTab, TuningNoteUpdateMode,
 };
 use egui::{
     Align, Align2, Color32, Context, CornerRadius, Event, FontId, Key, Layout, Pos2, Rect, Sense,
@@ -102,6 +102,8 @@ pub struct RabitApp {
     pub dialog: ActiveDialog,
     pub logo_tex: Option<egui::TextureHandle>,
     last_theme_name: String,
+    last_window_title: String,
+    status_time_cache: Option<((u64, u64, u64, bool, u16), (u64, u64, u16))>,
     toolbar_show_initial_tempo: bool,
     playback_tab_id: Option<u64>,
     playback_mode_all: Option<bool>,
@@ -147,6 +149,8 @@ impl RabitApp {
             ensure_active_tab_visible: false,
             dragging_tab: None,
             last_theme_name: options.active_theme_name.clone(),
+            last_window_title: String::new(),
+            status_time_cache: None,
             toolbar_show_initial_tempo: false,
             playback_tab_id: None,
             playback_mode_all: None,
@@ -185,6 +189,37 @@ impl RabitApp {
 
     fn current_editor_mut(&mut self) -> &mut EditorState {
         &mut self.current_doc_mut().editor
+    }
+
+    fn cached_cursor_timing(&mut self) -> (u64, u64, u16) {
+        let doc = &self.tabs[self.active_tab];
+        let tab_id = doc.id;
+        let ed = &doc.editor;
+        let exact_plain = ed
+            .current_track()
+            .map_or(0.0, |t| t.track_space_to_plain_exact(ed.cursor.space_idx));
+        let key = (
+            tab_id,
+            ed.song_revision,
+            exact_plain.to_bits(),
+            ed.ignore_repeats_on_playback,
+            ed.song.initial_tempo,
+        );
+        if let Some((cached_key, vals)) = self.status_time_cache {
+            if cached_key == key {
+                return vals;
+            }
+        }
+        let cur_ms = ed
+            .song
+            .time_at_cursor_ms(exact_plain, ed.ignore_repeats_on_playback);
+        let dur_ms = ed.song.song_duration_ms(ed.ignore_repeats_on_playback);
+        let tempo = ed
+            .song
+            .tempo_at_cursor(exact_plain, ed.ignore_repeats_on_playback);
+        let vals = (cur_ms, dur_ms, tempo);
+        self.status_time_cache = Some((key, vals));
+        vals
     }
 
     fn normalize_path_key(path: &Path) -> String {
@@ -396,6 +431,7 @@ impl RabitApp {
                 if out.status != ConversionStatus::Success
                     || out.out_of_bounds_count > 0
                     || out.discarded_count > 0
+                    || !out.details.is_empty()
                 {
                     self.dialog = ActiveDialog::ConversionWarning {
                         title: "MIDI Import Notice".to_string(),
@@ -673,17 +709,7 @@ impl RabitApp {
         let opts = &self.options;
         let editor = &self.current_doc().editor;
         if let Some(tr) = editor.song.tracks.get(track_idx) {
-            let matched = tuning_presets_for(tr.instrument_kind)
-                .iter()
-                .find(|p| p.offsets == tr.tuning)
-                .map(|p| p.name.to_string())
-                .or_else(|| {
-                    opts.user_tunings
-                        .iter()
-                        .find(|u| u.instrument_kind == tr.instrument_kind && u.offsets == tr.tuning)
-                        .map(|u| u.name.clone())
-                })
-                .unwrap_or_else(|| "(Custom)".to_string());
+            let matched = match_tuning_preset_name(opts, tr);
             self.dialog = ActiveDialog::TrackProperties {
                 track_idx,
                 is_new_track: false,
@@ -693,6 +719,8 @@ impl RabitApp {
                 selected_controller: ControllerChoice::PitchBend,
                 save_as_open: false,
                 save_as_name: String::new(),
+                note_update_mode: TuningNoteUpdateMode::Keep,
+                tuning_error: None,
             };
         }
     }
@@ -713,18 +741,7 @@ impl RabitApp {
             .map_or(self.current_editor().song.plain_space_count, |t| t.spaces.len());
         let mut draft = Track::new(kind, space_count, 0);
         draft.tuning = self.options.default_tuning_for(kind);
-        let matched = tuning_presets_for(kind)
-            .iter()
-            .find(|p| p.offsets == draft.tuning)
-            .map(|p| p.name.to_string())
-            .or_else(|| {
-                self.options
-                    .user_tunings
-                    .iter()
-                    .find(|u| u.instrument_kind == kind && u.offsets == draft.tuning)
-                    .map(|u| u.name.clone())
-            })
-            .unwrap_or_else(|| "(Custom)".to_string());
+        let matched = match_tuning_preset_name(&self.options, &draft);
         self.dialog = ActiveDialog::TrackProperties {
             track_idx: self.current_editor().song.tracks.len(),
             is_new_track: true,
@@ -734,6 +751,8 @@ impl RabitApp {
             selected_controller: ControllerChoice::PitchBend,
             save_as_open: false,
             save_as_name: String::new(),
+            note_update_mode: TuningNoteUpdateMode::Keep,
+            tuning_error: None,
         };
     }
 
@@ -2308,7 +2327,11 @@ impl eframe::App for RabitApp {
         handle_borderless_window_resize(ctx, is_maximized);
 
         let doc_name = self.current_doc().display_name();
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("{doc_name} — Rabit")));
+        let window_title = format!("{doc_name} — Downstroke");
+        if self.last_window_title != window_title {
+            self.last_window_title = window_title.clone();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(window_title));
+        }
 
         self.handle_global_shortcuts(ctx);
 
@@ -2975,12 +2998,7 @@ impl eframe::App for RabitApp {
                         let cur_bpm = if active_is_playing {
                             playback.current_bpm.clamp(30, 500)
                         } else {
-                            let ed = self.current_editor();
-                            let exact_plain = ed
-                                .current_track()
-                                .map_or(0.0, |t| t.track_space_to_plain_exact(ed.cursor.space_idx));
-                            ed.song
-                                .tempo_at_cursor(exact_plain, ed.ignore_repeats_on_playback)
+                        self.cached_cursor_timing().2
                         };
                         let init_bpm = self.current_editor().song.initial_tempo.clamp(30, 500);
                         let disp_bpm = if self.toolbar_show_initial_tempo {
@@ -3540,12 +3558,7 @@ impl eframe::App for RabitApp {
                         let cur_bpm = if active_is_playing {
                             playback.current_bpm.clamp(30, 500)
                         } else {
-                            let ed = self.current_editor();
-                            let exact_plain = ed
-                                .current_track()
-                                .map_or(0.0, |t| t.track_space_to_plain_exact(ed.cursor.space_idx));
-                            ed.song
-                                .tempo_at_cursor(exact_plain, ed.ignore_repeats_on_playback)
+                            self.cached_cursor_timing().2
                         };
                         let init_bpm = self.current_editor().song.initial_tempo.clamp(30, 500);
                         let disp_bpm = if self.toolbar_show_initial_tempo {
@@ -3824,16 +3837,13 @@ impl eframe::App for RabitApp {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     let mut open_time_dialog = false;
+                    let (cur_time_ms, dur_time_ms, _) = self.cached_cursor_timing();
                     let ed = self.current_editor();
                     let exact_plain = ed
                         .current_track()
                         .map_or(0.0, |t| t.track_space_to_plain_exact(ed.cursor.space_idx));
                     let plain = (exact_plain + 1e-6).floor() as usize;
                     let bar = ed.song.bar_number_for_plain(plain);
-                    let cur_time_ms = ed
-                        .song
-                        .time_at_cursor_ms(exact_plain, ed.ignore_repeats_on_playback);
-                    let dur_time_ms = ed.song.song_duration_ms(ed.ignore_repeats_on_playback);
 
                     ui.label(format!(
                         "Track {}  |  Bar {}",
@@ -4414,6 +4424,10 @@ fn icon_menu_text(
 fn load_logo_texture(ctx: &Context) -> Option<egui::TextureHandle> {
     #[cfg(has_embedded_logo)]
     {
+        // macOS: the dark app icon, shown in Settings ▸ About.
+        #[cfg(target_os = "macos")]
+        let embedded = include_bytes!("../../macos/icon/about.png");
+        #[cfg(not(target_os = "macos"))]
         let embedded = include_bytes!("../../assets/logo.png");
         if let Ok(img) = image::load_from_memory(embedded) {
             let rgba = img.to_rgba8();

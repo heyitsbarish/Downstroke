@@ -109,11 +109,18 @@ fn write_pascal2(out: &mut Vec<u8>, s: &str) {
 }
 
 fn inflate_zlib(slice: &[u8], section: &str) -> Result<Vec<u8>, String> {
-    let mut decoder = ZlibDecoder::new(slice);
+    const MAX_TBT_INFLATE_BYTES: usize = 64 * 1024 * 1024;
+    let decoder = ZlibDecoder::new(slice);
     let mut out = Vec::new();
     decoder
+        .take((MAX_TBT_INFLATE_BYTES + 1) as u64)
         .read_to_end(&mut out)
         .map_err(|e| format!("Failed to decompress .tbt {section} zlib stream: {e}"))?;
+    if out.len() > MAX_TBT_INFLATE_BYTES {
+        return Err(format!(
+            ".tbt {section} decompressed size exceeds {MAX_TBT_INFLATE_BYTES} bytes safety limit"
+        ));
+    }
     Ok(out)
 }
 
@@ -132,8 +139,14 @@ fn read_delta_list_expanded(
     target_units: usize,
     default_val: u8,
 ) -> Result<Vec<u8>, String> {
+    const MAX_DELTA_UNITS: usize = 10_000_000;
     if target_units == 0 {
         return Ok(Vec::new());
+    }
+    if target_units > MAX_DELTA_UNITS {
+        return Err(format!(
+            ".tbt DeltaList target_units {target_units} exceeds safety limit ({MAX_DELTA_UNITS})"
+        ));
     }
     let mut acc = Vec::new();
     let mut unit_count = 0usize;
@@ -317,11 +330,26 @@ pub fn parse_tbt_file(data: &[u8]) -> Result<Song, String> {
 
     let mut mr = Cursor::new(&meta_buf_owned, "metadata");
 
+    const MAX_TBT_SPACES: usize = 500_000;
+
     let space_counts: Vec<usize> = if ver >= 0x70 {
         let raw = mr.read_bytes(4 * track_count)?;
-        (0..track_count)
-            .map(|i| u32::from_le_bytes([raw[i * 4], raw[i * 4 + 1], raw[i * 4 + 2], raw[i * 4 + 3]]) as usize)
-            .collect()
+        let mut counts = Vec::with_capacity(track_count);
+        for i in 0..track_count {
+            let sc = u32::from_le_bytes([
+                raw[i * 4],
+                raw[i * 4 + 1],
+                raw[i * 4 + 2],
+                raw[i * 4 + 3],
+            ]) as usize;
+            if sc > MAX_TBT_SPACES {
+                return Err(format!(
+                    ".tbt track {i} space_count {sc} exceeds safety limit ({MAX_TBT_SPACES})"
+                ));
+            }
+            counts.push(sc);
+        }
+        counts
     } else if ver == 0x6f {
         vec![space_count_hdr; track_count]
     } else {
@@ -532,7 +560,7 @@ pub fn parse_tbt_file(data: &[u8]) -> Result<Song, String> {
         let cg = clean_guitar_blk[i];
         let clean_program = cg & 0x7F;
         let is_drum = drum_blk[i] != 0;
-        let string_count = string_count_blk[i].max(1);
+        let string_count = string_count_blk[i].clamp(1, 8);
         let sp_count = space_counts[i];
         let vsq = &raw_track_streams[i];
         let atr_opt = &raw_atr_streams[i];
@@ -595,6 +623,10 @@ pub fn parse_tbt_file(data: &[u8]) -> Result<Song, String> {
                 bottom_text: if (32..=126).contains(&bot_b) { Some(bot_b) } else { None },
                 atr,
             });
+        }
+
+        if spaces.is_empty() {
+            spaces.push(TrackSpace::default());
         }
 
         tracks.push(Track {
@@ -1431,7 +1463,7 @@ pub fn export_midi_bytes(
     {
         let mut evs = Vec::new();
         let title = if song.metadata.title.is_empty() {
-            "Rabit MIDI - Track 0"
+            "Downstroke MIDI - Track 0"
         } else {
             &song.metadata.title
         };

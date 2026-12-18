@@ -1,51 +1,58 @@
-# Rabit for macOS (Apple Silicon)
+# Developing Downstroke
 
-A native macOS build of Rabit lives alongside the original Windows app in this
-repository. All macOS-specific code is compiled only on macOS
-(`#[cfg(target_os = "macos")]`), so Windows builds are unchanged — the only
-shared addition is the **Logic Dark** colour theme, available as an extra
-built-in theme on every platform.
-
-## What's different on macOS
-
-- **Native window & menu bar** — standard traffic-light window controls, a unified
-  title bar, and every command in the macOS menu bar with ⌘ shortcuts
-  (Undo/Redo ⌘Z / ⇧⌘Z, Settings ⌘, , Play / Play All / Stop ⇧⌘↩ / ⌘↩ / ⌘.).
-  Optionally, **View ▸ Show Menus in Window** (or Settings ▸ General) also shows
-  File … Help in a strip under the title bar.
-- **Built-in sound** — plays through Apple's General MIDI synth (DLS Synth) out of
-  the box. Any CoreMIDI destination (IAC Driver, hardware port, software
-  instrument) can be chosen in Settings ▸ Playback. rSynth is not used on macOS.
-- **Finder integration** — `.tbt` files open in Rabit from Finder, whether or not
-  the app is already running.
-- **Logic Pro–style look** — SF Pro / SF Mono system fonts, the Logic Dark theme
-  by default, a centred transport with an LCD bar/tempo display, and Mac-style
-  checkboxes and radio buttons.
-- **Settings location** — `~/Library/Application Support/Rabit/`.
+Downstroke is a Mac-focused fork of [Rabit](https://github.com/Roph/Rabit). To keep
+Rabit's updates easy to merge, its original code stays in place: Mac code sits beside it
+behind `#[cfg(target_os = "macos")]`, and internal names such as the `rabit` crate and
+`RabitApp` are unchanged. Only what people see is renamed.
 
 ## Building
 
-Requirements: macOS 26 or newer on Apple Silicon, [Rust](https://rustup.rs/),
-and the Xcode Command Line Tools (`xcode-select --install`).
-
 ```zsh
-macos/bundle.sh            # builds target/release/Rabit.app (arm64, ad-hoc signed)
+macos/bundle.sh            # builds target/release/Downstroke.app (arm64, ad-hoc signed)
 macos/bundle.sh --install  # same, then copies it to /Applications
+cargo run -- song.tbt      # quick debug run
 ```
 
-For quick debug runs: `cargo run -- path/to/song.tbt`.
+The app is ad-hoc signed, so it runs on the Mac that built it. To share it without
+security warnings, sign it with a Developer ID (change the `codesign` identity in
+`bundle.sh`) and have Apple notarize it.
 
-The app is ad-hoc signed for the Mac it was built on. To share it, sign it with
-your own Developer ID (change the `codesign` identity in `bundle.sh`).
+## Versions
 
-## macOS files
+- `macos/VERSION` is Downstroke's version.
+- `version` in `Cargo.toml` is the Rabit version it is based on, shown in the About panel.
+
+Pushing a `downstroke-v*` tag makes a draft GitHub release. Rabit's own `v*` tags don't.
+
+## Merging a Rabit release
+
+```zsh
+git fetch https://github.com/Roph/Rabit.git tag v1.2.0   # the release to merge
+git merge v1.2.0
+```
+
+Then check these by hand:
+
+- **Control bar** - the Mac control bar in `src/ui/mod.rs` is a separate copy of Rabit's
+  toolbar. Changes to his don't reach it and won't conflict, so carry them over.
+- **New text** - look for "Rabit", "rSynth", "Windows" and "Ctrl" in anything new on screen.
+- **New checkboxes and radio buttons** - use `checkbox(ui, …)` and `radio_value(ui, …)`
+  from `src/ui/widgets.rs`.
+- **New themes or theme fields** - give Logic Dark (`src/theme.rs`) a value for each.
+- **New instrument icons** - macOS has no font for some emoji; see `instrument_icons` in
+  `src/model.rs`.
+- **`README.md` and `.github/workflows`** - keep Downstroke's versions.
+- **`USER_GUIDE.html`** - copy changes into `macos/USER_GUIDE.html`.
+
+## Mac files
 
 | Path | Purpose |
 | --- | --- |
-| `macos/bundle.sh` | Builds `Rabit.app` (icon, Info.plist, signing) |
-| `macos/Info.plist` | Bundle metadata and the `.tbt` document type |
-| `macos/USER_GUIDE.html` | macOS edition of the user guide (Help ▸ Rabit User Guide) |
-| `src/apple_synth.rs` | Built-in General MIDI via Apple's DLS synth Audio Unit |
-| `src/macos.rs` | Finder open-document Apple Events, pasteboard |
-| `src/ui/mac_menu.rs` | Native menu bar, optional in-window menu strip |
-| `src/ui/widgets.rs` | Mac-style checkbox and radio controls |
+| `macos/bundle.sh` | Builds `Downstroke.app` |
+| `macos/Info.plist` | App details and the `.tbt` document type |
+| `macos/icon/` | App icon; `build-icon.sh` recompiles it (needs the full Xcode) |
+| `macos/screenshots/`, `macos/USER_GUIDE.html` | README and user guide |
+| `src/apple_synth.rs` | Built-in sound through Apple's DLS synth |
+| `src/macos.rs` | Opening files from Finder, clipboard |
+| `src/ui/mac_menu.rs` | Menu bar and the optional in-window menus |
+| `src/ui/widgets.rs` | Mac-style checkboxes and radio buttons |

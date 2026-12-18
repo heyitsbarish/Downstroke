@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Rabit User Guide — Tablature Workstation &amp; MIDI Player</title>
+  <title>Downstroke User Guide — Tablature Workstation &amp; MIDI Player</title>
   <style>
     :root {
       --bg: #0b1219;
@@ -486,7 +486,7 @@
 <body>
 
 <div class="mobile-bar">
-  <strong>Rabit v1.0 User Guide</strong>
+  <strong>Downstroke 1.0 User Guide</strong>
   <button class="theme-btn" type="button" id="menuToggle">Sections</button>
 </div>
 
@@ -494,9 +494,9 @@
   <aside class="sidebar" id="sidebar">
     <div class="brand">
       <div class="brand-title">
-        <div class="brand-badge">R</div>
+        <div class="brand-badge">D</div>
         <div>
-          <h1>Rabit User Guide</h1>
+          <h1>Downstroke User Guide</h1>
           <small>v1.0 &middot; Tablature &amp; MIDI</small>
         </div>
       </div>
@@ -522,16 +522,16 @@
       <li><a class="nav-link nav-sub" href="#fade-slide">Fade/Slide &amp; Clear Submenu</a></li>
       <li><a class="nav-link" href="#tracks-tunings">6. Tracks, Tunings &amp; Drums</a></li>
       <li><a class="nav-link" href="#playback">7. Playback, Metronome &amp; MIDI Output</a></li>
-      <li><a class="nav-link" href="#options-files">8. Options, Themes &amp; Files</a></li>
+      <li><a class="nav-link" href="#options-files">8. Settings, Themes &amp; Files</a></li>
       <li><a class="nav-link" href="#shortcuts-reference">9. Complete Shortcut Reference</a></li>
     </ul>
   </aside>
 
   <main class="main">
     <div class="hero">
-      <h2>Rabit — Complete User Manual</h2>
+      <h2>Downstroke — Complete User Manual</h2>
       <p>
-        Rabit is a native macOS (Apple Silicon) guitar tablature editor and MIDI playback studio designed for full
+        Downstroke is a native macOS (Apple Silicon) guitar tablature editor and MIDI playback studio designed for full
         <strong>TabIt (<code>.tbt</code>)</strong> compatibility, streamlined keyboard-driven entry,
         multi-document tabs, and built-in General MIDI playback or low-latency streaming to any CoreMIDI destination.
       </p>
@@ -549,7 +549,7 @@
     <section id="getting-started">
       <h2>1. Getting Started</h2>
       <p>
-        Rabit opens directly into an editable 6-string guitar song ready for notes, bar changes, and immediate MIDI playback.
+        Downstroke opens directly into an editable 6-string guitar song ready for notes, bar changes, and immediate MIDI playback.
         Because it speaks native TabIt binary formats (<code>0x68</code> through <code>0x72</code>, both legacy uncompressed and modern gzip-compressed <code>.tbt</code> files), you can open existing TabIt songs without conversion and save back cleanly.
       </p>
 
@@ -560,26 +560,26 @@
             Tens of thousands of user-transcribed <code>.tbt</code> tabs are available at
             <a href="https://tabarea.net/" target="_blank" rel="noopener">tabarea.net</a>.
             Any sample <code>.tbt</code> files bundled in <code>assets\tbt\</code> at compile time also appear in
-            <strong>File &rarr; Options &rarr; Songs</strong> so you can open and explore real songs in one click.
+            <strong>Help &rarr; Sample Songs...</strong> so you can open and explore real songs in one click.
           </p>
         </div>
         <div class="card">
           <h4>Native Mac Window &amp; Menu Bar</h4>
           <p>
-            Rabit uses a unified, Logic Pro&ndash;style window: the traffic-light buttons sit in a slim title strip above the
-            control bar, and every command lives in the macOS menu bar (<strong>Rabit, File, Edit, Song, Track, Transport, View, Window, Help</strong>)
+            Downstroke uses a unified, Logic Pro&ndash;style window: the traffic-light buttons sit in a slim title strip above the
+            control bar, and every command lives in the macOS menu bar (<strong>Downstroke, File, Edit, Song, Track, Transport, View, Window, Help</strong>)
             with standard &#8984; key equivalents. Full screen, window tiling, Hide (&#8984;H) and Minimize (&#8984;M) all behave as in any Mac app.
           </p>
         </div>
       </div>
 
       <figure class="screenshot" data-img="screenshots/main-workspace.png">
-        <img src="../screenshots/main-workspace.png" alt="Rabit main editor workspace showing integrated title/menu bar, toolbar, track headers with emojis, tablature grid, and status bar" />
+        <img src="screenshots/main-workspace.png" alt="Downstroke main editor workspace showing integrated title/menu bar, toolbar, track headers with emojis, tablature grid, and status bar" />
         <div class="placeholder-box">
           <span class="ph-path">screenshots/main-workspace.png</span>
-          <p>Screenshot placeholder: Full Rabit window with toolbar, track headers, guide bar, tablature canvas, and status bar.</p>
+          <p>Screenshot placeholder: Full Downstroke window with toolbar, track headers, guide bar, tablature canvas, and status bar.</p>
         </div>
-        <figcaption>Figure 1 — The Rabit workspace: integrated menu bar, studio icon toolbar, track headers, guide bar, and tablature canvas.</figcaption>
+        <figcaption>Figure 1 — The Downstroke workspace: integrated menu bar, studio icon toolbar, track headers, guide bar, and tablature canvas.</figcaption>
       </figure>
     </section>
 
@@ -588,7 +588,7 @@
       <h2>2. Workspace, Toolbar &amp; Multi-Tab UI</h2>
 
       <h3>Studio Toolbar &amp; Status Bar</h3>
-      <p>Directly below the menu bar sits a single-row icon toolbar covering everyday song and transport actions:</p>
+      <p>Directly below the title bar sits a single-row control bar covering everyday song and transport actions. Enable <strong>Display toolbar icon labels</strong> in <strong>Settings &rarr; General</strong> to expand the control bar slightly and display compact labels (<em>New, Open, Save, Info, Cut, Copy, Paste, Undo, Redo, Play, Play All, Stop, Preview, Tempo, Met., Return, Repeat</em>) beneath every button:</p>
       <table>
         <thead>
           <tr><th>Control</th><th>Purpose</th></tr>
@@ -599,7 +599,7 @@
           <tr><td><strong>Cut / Copy / Paste / Undo / Redo</strong></td><td>Standard clipboard and history actions; buttons dim automatically when nothing is available.</td></tr>
           <tr><td><strong>Play / Play All / Stop</strong></td><td>Start playback on the active track (<kbd>F5</kbd>), all tracks (<kbd>F6</kbd>), or stop (<kbd>F8</kbd>).</td></tr>
           <tr><td><strong>Preview While Editing (Ear)</strong></td><td>Choose whether typing notes triggers live audio preview: <em>Off</em>, <em>Current Track</em>, or <em>All Tracks</em>.</td></tr>
-          <tr><td><strong>BPM Button</strong></td><td>Shows the initial song tempo and opens the Tempo &amp; Tap Tempo window.</td></tr>
+          <tr><td><strong>Tempo (BPM) Button</strong></td><td>Displays the <strong>current tempo</strong> at the cursor or playhead by default. Left-click to open the Tempo &amp; Tap Tempo dialog; <strong>right-click</strong> to toggle between showing the <em>current tempo</em> and the song's <em>original starting tempo</em>.</td></tr>
           <tr><td><strong>Metronome / Rewind / Play Repeats</strong></td><td>Toggle audible playback clicks, cursor rewind on stop, and whether repeats are played (lit) or ignored (unlit).</td></tr>
         </tbody>
       </table>
@@ -617,23 +617,23 @@
         <li><strong>Track Emoji &amp; Dirty Indicator:</strong> Each tab displays its first track's instrument emoji and filename (or song title), appending <code>*</code> when unsaved edits exist. Long tab titles fade cleanly at the right edge instead of clipping abruptly.</li>
         <li><strong>Reordering &amp; Overflow:</strong> Drag any tab horizontally to reorder your open set. When many tabs are open, left/right <code>&lt;</code> <code>&gt;</code> scroll arrows appear automatically, and mouse-wheel scrolling over the tab strip scrolls sideways.</li>
         <li><strong>Closing &amp; Keyboard Cycling:</strong> Click a tab's <code>&times;</code> button, middle-click anywhere on the tab, press <kbd>&#8984;</kbd>+<kbd>W</kbd>, or right-click for <strong>Close</strong> / <strong>Close Other Tabs</strong>. Cycle tabs with <kbd>&#8963;</kbd>+<kbd>Tab</kbd> and <kbd>&#8984;</kbd>+<kbd>&#8679;</kbd>+<kbd>Tab</kbd>.</li>
-        <li><strong>Save All &amp; Safe Exit Prompts:</strong> When multiple tabs are open, <strong>File &rarr; Save All...</strong> saves every modified tab cleanly. Closing a modified tab or quitting Rabit with unsaved tabs walks through each dirty document so work is never lost accidentally.</li>
+        <li><strong>Save All &amp; Safe Exit Prompts:</strong> When multiple tabs are open, <strong>File &rarr; Save All...</strong> saves every modified tab cleanly. Closing a modified tab or quitting Downstroke with unsaved tabs walks through each dirty document so work is never lost accidentally.</li>
       </ul>
 
       <figure class="screenshot" data-img="screenshots/multi-tab-bar.png">
-        <img src="../screenshots/multi-tab-bar.png" alt="Multi-tab strip displaying multiple open songs with instrument emojis, active tab accent, and unsaved indicators" />
+        <img src="screenshots/multi-tab-bar.png" alt="Multi-tab strip displaying multiple open songs with instrument emojis, active tab accent, and unsaved indicators" />
         <div class="placeholder-box">
           <span class="ph-path">screenshots/multi-tab-bar.png</span>
           <p>Screenshot placeholder: Multi-tab bar open with multiple songs, instrument emojis, and context menu.</p>
         </div>
-        <figcaption>Figure 2 — Multiple open songs in the Rabit tab bar with instrument badges and independent per-tab scroll positions.</figcaption>
+        <figcaption>Figure 2 — Multiple open songs in the Downstroke tab bar with instrument badges and independent per-tab scroll positions.</figcaption>
       </figure>
 
       <h3 id="single-instance">Opening Songs from Finder</h3>
       <p>
-        Rabit registers itself as the editor for <code>.tbt</code> files. Double-clicking a song in Finder, dropping it on the Dock icon, or using <strong>Open With &rarr; Rabit</strong>
-        opens it in the running Rabit window as a new tab (macOS keeps a single instance of the app).
-        If that exact file path is already open in a tab, Rabit switches straight to it and highlights the tab briefly instead of loading a duplicate copy.
+        Downstroke registers itself as the editor for <code>.tbt</code> files. Double-clicking a song in Finder, dropping it on the Dock icon, or using <strong>Open With &rarr; Downstroke</strong>
+        opens it in the running Downstroke window as a new tab (macOS keeps a single instance of the app).
+        If that exact file path is already open in a tab, Downstroke switches straight to it and highlights the tab briefly instead of loading a duplicate copy.
       </p>
     </section>
 
@@ -654,7 +654,7 @@
         <li><strong>Range Selection:</strong> Click and drag across spaces on the grid, or hold <kbd>&#8679;</kbd> with <kbd>&larr;</kbd> <kbd>&rarr;</kbd> <kbd>PgUp</kbd> <kbd>PgDn</kbd>. Press <kbd>&#8679;</kbd>+<kbd>PgDn</kbd> (or choose <strong>Edit &rarr; Select All Tracks</strong>) to expand a single-track selection across every track in the song.</li>
         <li><strong>Preserved Right-Click Selections:</strong> Right-clicking anywhere inside an active selection keeps your selection intact so you can run <strong>Fade/Slide Effect...</strong> or <strong>Clear...</strong> immediately.</li>
         <li><strong>Inserting &amp; Deleting Spaces:</strong> Press <kbd>Insert</kbd> or <kbd>Delete</kbd> to shift notes right or left on the active track; hold <kbd>&#8984;</kbd> (<kbd>&#8984;</kbd>+<kbd>Ins</kbd> / <kbd>&#8984;</kbd>+<kbd>Del</kbd>) to shift across all tracks simultaneously.</li>
-        <li><strong>Cross-Track Smart Copy &amp; Paste (<kbd>&#8984;</kbd>+<kbd>C</kbd>/<kbd>X</kbd>/<kbd>V</kbd>):</strong> Copying notes and pasting onto a track with matching strings and tuning pastes directly. When pasting onto a track with a different string count, tuning, or transposition, Rabit prompts you to either <em>Attempt to map notes to new track</em> (re-fingering notes to preserve sounding MIDI pitch, warning if fret limits are exceeded or dense chords drop lowest notes) or perform a <em>Raw paste (TabIt behavior)</em>.</li>
+        <li><strong>Cross-Track Smart Copy &amp; Paste (<kbd>&#8984;</kbd>+<kbd>C</kbd>/<kbd>X</kbd>/<kbd>V</kbd>):</strong> Copying notes and pasting onto a track with matching strings and tuning pastes directly. When pasting onto a track with a different string count, tuning, or transposition, Downstroke prompts you to either <em>Attempt to map notes to new track</em> (re-fingering notes to preserve sounding MIDI pitch, warning if fret limits are exceeded or dense chords drop lowest notes) or perform a <em>Raw paste (TabIt behavior)</em>.</li>
         <li><strong>Shifting Bar Lines:</strong> Press <kbd>&#8679;</kbd>+<kbd>Insert</kbd> / <kbd>&#8679;</kbd>+<kbd>Delete</kbd> (or <kbd>Alt</kbd>+<kbd>&rarr;</kbd> / <kbd>Alt</kbd>+<kbd>&larr;</kbd>) to move bar boundaries without moving notes.</li>
         <li><strong>Pitch-Preserving String Move:</strong> Press <kbd>&#8984;</kbd>+<kbd>&uarr;</kbd> or <kbd>&#8984;</kbd>+<kbd>&darr;</kbd> to move a fretted note onto the adjacent string while automatically recalculating the fret number so the sounding MIDI pitch stays identical.</li>
         <li><strong>Bar Duplication:</strong> Press <kbd>&#8984;</kbd>+<kbd>D</kbd> to insert a duplicate of the current bar right after it, or <kbd>&#8984;</kbd>+<kbd>&#8679;</kbd>+<kbd>D</kbd> to overwrite the next bar with a copy of the current bar.</li>
@@ -690,7 +690,7 @@
       </ul>
 
       <figure class="screenshot" data-img="screenshots/alternate-time-region.png">
-        <img src="../screenshots/alternate-time-region.png" alt="Track showing Alternate-Time Regions with shaded guide bar ticks alongside a second track in standard time" />
+        <img src="screenshots/alternate-time-region.png" alt="Track showing Alternate-Time Regions with shaded guide bar ticks alongside a second track in standard time" />
         <div class="placeholder-box">
           <span class="ph-path">screenshots/alternate-time-region.png</span>
           <p>Screenshot placeholder: Track with 5:1 and 3:2 ATRs showing shaded guide bar notches vs a normal-time track.</p>
@@ -742,7 +742,7 @@
       <p>Press <kbd>&#8984;</kbd>+<kbd>&#9003;</kbd> at any time to clear all Track Effects at the cursor or across your selection.</p>
 
       <figure class="screenshot" data-img="screenshots/track-effects.png">
-        <img src="../screenshots/track-effects.png" alt="Unified single-window Track Effects dialog with Tempo, Instrument, Volume, Stroke Up/Down, and MIDI controller sliders" />
+        <img src="screenshots/track-effects.png" alt="Unified single-window Track Effects dialog with Tempo, Instrument, Volume, Stroke Up/Down, and MIDI controller sliders" />
         <div class="placeholder-box">
           <span class="ph-path">screenshots/track-effects.png</span>
           <p>Screenshot placeholder: Single-window Track Effects dialog showing General &amp; MIDI Controller controls together.</p>
@@ -765,7 +765,7 @@
       </p>
 
       <figure class="screenshot" data-img="screenshots/fade-slide-effect.png">
-        <img src="../screenshots/fade-slide-effect.png" alt="Fade/Slide Effect dialog showing Fade controller checkboxes, From/To inputs, Resolution Multiplier slider, and Linear/Accel/Decel shape options" />
+        <img src="screenshots/fade-slide-effect.png" alt="Fade/Slide Effect dialog showing Fade controller checkboxes, From/To inputs, Resolution Multiplier slider, and Linear/Accel/Decel shape options" />
         <div class="placeholder-box">
           <span class="ph-path">screenshots/fade-slide-effect.png</span>
           <p>Screenshot placeholder: Fade/Slide Effect window with Fade checkboxes, From/To values, Resolution slider, and Shape selector.</p>
@@ -778,14 +778,14 @@
     <section id="tracks-tunings">
       <h2>6. Tracks, Tunings &amp; Channel 10 Percussion</h2>
       <p>
-        Every track banner displays its instrument emoji, name, and four sticky quick-toggle icons — <strong>Mute</strong> (immediately stops all ringing notes on that track), <strong>Solo</strong>, <strong>Hide/Show Text Lines</strong> (enabled when top/bottom text lines exist), and <strong>Collapse/Expand</strong> (smoothly collapses the track down to its banner) — and opens Track Properties (<kbd>&#8984;</kbd>+<kbd>A</kbd>) or Track Effects on right-click.
+        Every track banner displays its instrument emoji, name, and four sticky quick-toggle icons — <strong>Mute</strong> (immediately stops all ringing notes on that track), <strong>Solo</strong>, <strong>Hide/Show Text Lines</strong> (enabled when top/bottom text lines exist; right-click for <strong>Hide All Track Text Lines</strong> / <strong>Show All Track Text Lines</strong>), and <strong>Collapse/Expand</strong> (smoothly collapses the track down to its banner; right-click for <strong>Collapse all other tracks</strong> or <strong>Expand All Tracks</strong>) — and opens Track Properties (<kbd>&#8984;</kbd>+<kbd>A</kbd>) or Track Effects on right-click.
       </p>
       <div class="grid-2">
         <div class="card">
           <h4>Track Properties (<kbd>&#8984;</kbd>+<kbd>A</kbd>)</h4>
           <ul>
             <li><strong>Main Tab:</strong> Track name/title, Instrument type (<em>Guitar 6/7</em>, <em>Bass 4/5</em>, <em>Banjo 5</em>, <em>Drums 6</em>), MIDI Channel (<code>Auto</code> or forced <code>1</code>–<code>16</code>), MIDI Program / Ch 10 Drum Kit picker with emojis, Bank (CC0), Highest Fret, and Let Notes Ring.</li>
-            <li><strong>Tuning Tab:</strong> Choose built-in or user tuning presets, edit individual string offsets, or click <strong>Save Tuning...</strong> / <strong>Set as Default</strong> to store custom presets under <code>%APPDATA%\rabit\tuning\</code>.</li>
+            <li><strong>Tuning Tab:</strong> Choose built-in or user tuning presets, edit individual string offsets, or click <strong>Save Tuning...</strong> / <strong>Set as Default</strong> to store custom presets under <code>~/Library/Application Support/Downstroke/tuning/</code>.</li>
             <li><strong>Playback Tab:</strong> Set initial Volume, Pan, Modulation, Reverb, Chorus, Pitch Bend, and Channel Mode (<em>Force Bank</em>, etc.).</li>
           </ul>
         </div>
@@ -798,7 +798,7 @@
       </div>
 
       <figure class="screenshot" data-img="screenshots/track-properties.png">
-        <img src="../screenshots/track-properties.png" alt="Track Properties window showing emoji instrument dropdown and Channel 10 drum kit support" />
+        <img src="screenshots/track-properties.png" alt="Track Properties window showing emoji instrument dropdown and Channel 10 drum kit support" />
         <div class="placeholder-box">
           <span class="ph-path">screenshots/track-properties.png</span>
           <p>Screenshot placeholder: Track Properties modal showing Main, Tuning, and Playback tabs with instrument emojis.</p>
@@ -815,39 +815,39 @@
       <ul>
         <li>On a Mac keyboard use the <strong>Transport</strong> menu shortcuts: <kbd>&#8679;</kbd>+<kbd>&#8984;</kbd>+<kbd>&#8617;</kbd> plays the current track, <kbd>&#8984;</kbd>+<kbd>&#8617;</kbd> plays all tracks and <kbd>&#8984;</kbd>+<kbd>.</kbd> stops (<kbd>F5</kbd>/<kbd>F6</kbd>/<kbd>F8</kbd> also work with <kbd>fn</kbd>).</li>
         <li><kbd>F5</kbd> plays only the currently active track from the cursor position; <kbd>F6</kbd> plays all non-muted (or soloed) tracks together; <kbd>F8</kbd> stops playback.</li>
-        <li><strong>Click Guide Bar &amp; Vertical Scroll While Playing:</strong> While playing, click anywhere along the top bar-number Guide Bar to seek directly to that bar, and use the mouse wheel to scroll vertically across tracks while the playhead auto-follows horizontally. When playback stops, mouse-wheel scrolling returns to your normal General Options setting.</li>
+        <li><strong>Click Guide Bar &amp; Vertical Scroll While Playing:</strong> While playing, click anywhere along the top bar-number Guide Bar to seek directly to that bar, and use the mouse wheel to scroll vertically across tracks while the playhead auto-follows horizontally. Inside the Guide Bar, the playhead segment dynamically scales to match each tick/barline mark's height for subtle beat rhythm feedback in peripheral vision, while drawing full height across track staves. When playback stops, mouse-wheel scrolling returns to your normal General Options setting.</li>
         <li>Toggle <strong>Rewind cursor when stopping playback</strong> if you want <kbd>F8</kbd> (or reaching the end of a song) to return to where you pressed Play rather than leaving the cursor at the stopped bar.</li>
-        <li>The toolbar <strong>Repeat</strong> button lights up when Rabit is <em>Playing repeats</em> and unlights when <em>Ignoring repeats</em> (auditioning linearly once without looping).</li>
+        <li>The toolbar <strong>Repeat</strong> button lights up when Downstroke is <em>Playing repeats</em> and unlights when <em>Ignoring repeats</em> (auditioning linearly once without looping).</li>
       </ul>
 
       <h3>Metronome Behavior</h3>
       <ul>
         <li>The toolbar metronome icon strictly turns playback clicks <strong>On</strong> or <strong>Off</strong> without changing your saved volume or drum sound.</li>
-        <li>Under <strong>Options &rarr; Playback</strong>, adjust <strong>Metronome Volume</strong> (<code>96</code> by default), choose any GM Drum Key (<code>37 - Side Stick</code> by default), and enable <strong>Accent first beat of bar</strong> to play beat 1 of every bar 25% louder using that same chosen sound.</li>
+        <li>Under <strong>Settings &rarr; Playback</strong>, adjust <strong>Metronome Volume</strong> (<code>96</code> by default), choose any GM Drum Key (<code>37 - Side Stick</code> by default), and enable <strong>Accent first beat of bar</strong> to play beat 1 of every bar 25% louder using that same chosen sound.</li>
         <li>Metronome notes always play cleanly on MIDI Channel 10 even if the song has no drum track or a drum track uses a <code>V 0</code> volume effect.</li>
       </ul>
 
       <h3>Built-in Synth &amp; CoreMIDI Output</h3>
       <p>
-        By default Rabit plays through the <strong>Apple DLS Synth</strong>, the General MIDI software instrument built into macOS, so songs play out of the box with no extra drivers.
+        By default Downstroke plays through the <strong>Apple DLS Synth</strong>, the General MIDI software instrument built into macOS, so songs play out of the box with no extra drivers.
         To use another sound source, choose any CoreMIDI destination under <strong>Settings &rarr; Playback &rarr; MIDI Output Device</strong>: a hardware MIDI interface, a software instrument that exposes a virtual MIDI input,
         or the <strong>IAC Driver</strong> (enable it in <em>Audio MIDI Setup &rarr; MIDI Studio</em>) to route into Logic Pro or another DAW.
-        If the chosen device is disconnected when playback starts, Rabit offers to switch back to the built-in synth and start playing immediately.
+        If the chosen device is disconnected when playback starts, Downstroke offers to switch back to the built-in synth and start playing immediately.
       </p>
     </section>
 
     <!-- SECTION 8 -->
     <section id="options-files">
-      <h2>8. Options, Themes, Bundled Songs &amp; Files</h2>
+      <h2>8. Settings, Themes, Bundled Songs &amp; Files</h2>
 
       <table>
         <thead>
-          <tr><th>Options Tab</th><th>Highlights</th></tr>
+          <tr><th>Settings Tab</th><th>Highlights</th></tr>
         </thead>
         <tbody>
           <tr>
             <td><strong>General</strong></td>
-            <td>Quick <strong>Help</strong> button (opens the in-app Keyboard Shortcuts &amp; Effects Guide), scrolling rules (bar-at-a-time vs smooth, vertical vs horizontal mouse wheel), fret transparency, tuning gutter visibility, playback cursor &amp; note highlight toggles, and <code>.tbt</code> debug dumping.</td>
+            <td>Quick <strong>Help</strong> button (opens the in-app Keyboard Shortcuts &amp; Effects Guide), scrolling rules (bar-at-a-time vs smooth, vertical vs horizontal mouse wheel), <strong>Display toolbar icon labels</strong>, fret transparency, tuning gutter visibility, playback cursor &amp; note highlight toggles, and <code>.tbt</code> debug dumping.</td>
           </tr>
           <tr>
             <td><strong>Colors &amp; Themes</strong></td>
@@ -859,7 +859,7 @@
           </tr>
           <tr>
             <td><strong>MIDI Import</strong></td>
-            <td>Tune new-song tuning strategy (<em>Standard</em>, <em>Smart</em>, or <em>Always Free-Form</em> 7-string range fit), automatic non-ringing track detection, muted string (<code>x</code>) hit detection, and duration-matching stop (<code>*</code>) placement with optional close-note suppression (1–3 spaces).</td>
+            <td>Tune new-song tuning strategy (<em>Standard</em>, <em>Smart</em>, or <em>Always Free-Form</em> 7-string range fit), automatic non-ringing track detection (preserving non-ringing status across subsequent instrument changes on the track), <strong>Attempt to detect alternate time regions (triplets, 32nds, tuplets)</strong> (enabled by default), muted string (<code>x</code>) hit detection, and duration-matching stop (<code>*</code>) placement with optional close-note suppression (1–3 spaces).</td>
           </tr>
           <tr>
             <td><strong>Songs</strong></td>
@@ -869,23 +869,23 @@
       </table>
 
       <figure class="screenshot" data-img="screenshots/options-themes-songs.png">
-        <img src="../screenshots/options-themes-songs.png" alt="Rabit Options dialog showing Colors and Themes editor with Copy/Paste buttons and About panel" />
+        <img src="screenshots/options-themes-songs.png" alt="Downstroke Settings window showing Colors and Themes editor with Copy/Paste buttons and About panel" />
         <div class="placeholder-box">
           <span class="ph-path">screenshots/options-themes-songs.png</span>
-          <p>Screenshot placeholder: Two-pane Options &amp; About dialog (General/Colors/Playback/Songs tabs + About Rabit).</p>
+          <p>Screenshot placeholder: Two-pane Settings &amp; About dialog (General/Colors/Playback/Songs tabs + About Downstroke).</p>
         </div>
-        <figcaption>Figure 7 — Options &amp; About lets you customize themes, MIDI outputs, metronome behavior, and bundled sample songs.</figcaption>
+        <figcaption>Figure 7 — Settings &amp; About lets you customize themes, MIDI outputs, metronome behavior, and bundled sample songs.</figcaption>
       </figure>
 
       <h3>Importing &amp; Exporting Files</h3>
       <ul>
-        <li><strong>Import MIDI... &rarr; As a new song...:</strong> Converts a Standard MIDI (<code>.mid</code> / <code>.midi</code>) file directly into a new blank song using your <strong>Options &rarr; MIDI Import</strong> preferences (including 7-string drum tracks for percussion, Free-Form 7-string tuning for wide-range/non-guitar tracks, and non-ringing detection), tempo/time-signature bar lines, and optional conversion notices if fret limits or polyphony required adjustment.</li>
-        <li><strong>Import MIDI... &rarr; To current song...:</strong> Opens a dual-pane track mapper listing each active MIDI track (including split channels for Type 0 files). Map each checked stream to <code>(Nothing)</code>, a compatible existing track (either replacing from the start or inserting at the current cursor), or <strong>New Track...</strong> (opening Track Properties to pick instrument, tuning, and playback settings within Rabit's 16-track limit). Drum tracks can only map to Drum tracks, and each existing track can hold at most one MIDI stream at a time. Toggle <strong>FX</strong> per track to import MIDI tempo, instrument, controller, and pitch-bend changes.</li>
+        <li><strong>Import MIDI... &rarr; As a new song...:</strong> Converts a Standard MIDI (<code>.mid</code> / <code>.midi</code>) file directly into a new blank song using your <strong>Settings &rarr; MIDI Import</strong> preferences (including 7-string drum tracks for percussion, Free-Form 7-string tuning for wide-range/non-guitar tracks, non-ringing detection, and automatic Alternate-Time Region detection such as triplets <code>3:2</code>, dotted tuplets, and 32nd-note subdivisions <code>2:1</code>), chronological tempo/time-signature bar lines, and optional conversion notices if fret limits or polyphony required adjustment.</li>
+        <li><strong>Import MIDI... &rarr; To current song...:</strong> Opens a dual-pane track mapper listing each active MIDI track (including split channels for Type 0 files). Map each checked stream to <code>(Nothing)</code>, a compatible existing track (either replacing from the start or inserting at the current cursor), or <strong>New Track...</strong> (opening Track Properties to pick instrument, tuning, and playback settings within Downstroke's 16-track limit). Drum tracks can only map to Drum tracks, and each existing track can hold at most one MIDI stream at a time. Toggle <strong>FX</strong> per track to import MIDI tempo, instrument, controller, and pitch-bend changes.</li>
         <li><strong>Export Standard MIDI (<code>.mid</code>):</strong> Export all tracks or just the current track (defaulting to the song's filename), with checkboxes for muted string events, Bank Select (CC0), and <strong>Include repeats</strong>.</li>
         <li><strong>Export ASCII Text (<code>.txt</code>):</strong> Live-preview ASCII tablature with configurable line width (<code>40</code>–<code>140</code>), bar-line wrapping, one-click clipboard copy, and <code>.txt</code> file saving.</li>
-        <li><strong>Configuration Directory (<code>~/Library/Application Support/Rabit/</code>):</strong>
+        <li><strong>Configuration Directory (<code>~/Library/Application Support/Downstroke/</code>):</strong>
           <ul>
-            <li><code>options.json</code> — Global preferences and recent files (set <code>"debug": true</code> to write detailed <code>.tbt</code> parse/save reports to <code>~/Library/Application Support/Rabit/debug/</code>).</li>
+            <li><code>options.json</code> — Global preferences and recent files (set <code>"debug": true</code> to write detailed <code>.tbt</code> parse/save reports to <code>~/Library/Application Support/Downstroke/debug/</code>).</li>
             <li><code>themes/*.json</code> — Portable theme files you can drop in or share directly.</li>
             <li><code>tuning/*.json</code> — Saved custom tuning presets and defaults per instrument type.</li>
           </ul>
@@ -929,6 +929,8 @@
           <tr><td><kbd>&#8984;</kbd>+<kbd>&#9003;</kbd></td><td>Track FX</td><td>Clear Track Effects at cursor or across selection</td></tr>
           <tr><td>Right-Click Selection</td><td>Track FX</td><td>Open Fade/Slide Effect... automation or selective Clear... submenu</td></tr>
           <tr><td><kbd>&#8984;</kbd>+<kbd>A</kbd></td><td>Tracks</td><td>Open Track Properties for active track</td></tr>
+          <tr><td>Right-Click Track Text / Collapse Icon</td><td>Tracks</td><td>Hide/Show All Track Text Lines, Collapse all other tracks, or Expand All Tracks</td></tr>
+          <tr><td>Right-Click Tempo Display</td><td>Control Bar</td><td>Switch between the current tempo and the song's original starting tempo (left-click edits tempo)</td></tr>
           <tr><td><kbd>F5</kbd> / <kbd>F6</kbd> / <kbd>F8</kbd></td><td>Playback</td><td>Play Current Track / Play All Tracks / Stop Playback (click Guide Bar while playing to seek)</td></tr>
           <tr><td><kbd>&#8984;</kbd>+<kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd></td><td>View</td><td>Zoom In (+5%) / Zoom Out (-5%) / Reset Zoom to 100% (or <kbd>&#8984;</kbd>+scroll or pinch)</td></tr>
           <tr><td><kbd>&#8984;</kbd>+<kbd>N</kbd> / <kbd>O</kbd> / <kbd>S</kbd></td><td>File</td><td>New Song / Open .tbt / Save .tbt (<kbd>&#8984;</kbd>+<kbd>&#8679;</kbd>+<kbd>S</kbd> Save As)</td></tr>

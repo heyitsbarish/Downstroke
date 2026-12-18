@@ -15,7 +15,7 @@ use crate::model::{
     TrackSpace, GM_INSTRUMENTS, MUTED_STRING, OPEN_STRING_TO_MIDI_NOTE, STOPPED_STRING,
 };
 use crate::tbt::write_tbt_file;
-use crate::theme::{AppOptions, MidiImportTuningMode};
+use crate::theme::{AppOptions, MidiImportTuningMode, UserTuningPreset};
 
 // ============================================================================
 // Tunable Boundaries & Safety Limits (edit here as needed)
@@ -2193,6 +2193,8 @@ pub const MAX_RABIT_TRACKS: usize = 16;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MidiImportSettings {
     pub tuning_mode: MidiImportTuningMode,
+    pub try_user_tunings: bool,
+    pub user_tunings: Vec<UserTuningPreset>,
     pub detect_non_ringing: bool,
     pub detect_muted_strings: bool,
     pub place_stops: bool,
@@ -2204,6 +2206,8 @@ impl Default for MidiImportSettings {
     fn default() -> Self {
         Self {
             tuning_mode: MidiImportTuningMode::Smart,
+            try_user_tunings: false,
+            user_tunings: Vec::new(),
             detect_non_ringing: true,
             detect_muted_strings: false,
             place_stops: true,
@@ -2217,6 +2221,8 @@ impl MidiImportSettings {
     pub fn from_options(opts: &AppOptions) -> Self {
         Self {
             tuning_mode: opts.midi_import_tuning_mode,
+            try_user_tunings: opts.midi_import_try_user_tunings,
+            user_tunings: opts.user_tunings.clone(),
             detect_non_ringing: opts.midi_import_detect_non_ringing,
             detect_muted_strings: opts.midi_import_detect_muted_strings,
             place_stops: opts.midi_import_place_stops,
@@ -3147,6 +3153,134 @@ fn should_use_free_form(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn try_best_user_tuning_for_track(
+    smf: &Smf<'_>,
+    info: &SmfTrackInfo,
+    ppq: u32,
+    base_track: &Track,
+    plain_space_count: usize,
+    import_fx: bool,
+    include_tempo_in_fx: bool,
+    skip_initial_tempo: Option<u16>,
+    settings: &MidiImportSettings,
+) -> (Option<(Track, TrackImportOutput)>, usize) {
+    let mut tested_count = 0usize;
+    let mut best: Option<((usize, u8, usize, usize, u8, String), Track, TrackImportOutput)> = None;
+
+    for preset in &settings.user_tunings {
+        if preset.instrument_kind.is_drum() {
+            continue;
+        }
+        tested_count += 1;
+
+        let mut cand_tr = Track::new(preset.instrument_kind, plain_space_count, base_track.uid);
+        cand_tr.tuning = preset.offsets;
+        cand_tr.clean_program = base_track.clean_program;
+        cand_tr.muted_program = base_track.muted_program;
+        cand_tr.dont_let_ring = base_track.dont_let_ring;
+        cand_tr.highest_note = 24;
+
+        let out = convert_smf_track_into_spaces(
+            smf,
+            info,
+            ppq,
+            &cand_tr,
+            plain_space_count,
+            import_fx,
+            include_tempo_in_fx,
+            skip_initial_tempo,
+            settings,
+        );
+        if out.discarded_count > 0 {
+            continue;
+        }
+
+        let str_lim = (cand_tr.string_count as usize).clamp(1, MAX_TBT_STRINGS);
+        let mut max_fret = 0usize;
+        let mut sum_fret = 0usize;
+        for sp in &out.spaces {
+            for &n in &sp.notes[..str_lim] {
+                if n >= 0x80 {
+                    let f = usize::from(n - 0x80);
+                    max_fret = max_fret.max(f);
+                    sum_fret += f;
+                }
+            }
+        }
+
+        let score = (
+            out.out_of_bounds_count,
+            u8::from(preset.instrument_kind != info.suggested_kind),
+            max_fret,
+            sum_fret,
+            u8::from(!preset.is_default),
+            preset.name.clone(),
+        );
+        let replace = match &best {
+            None => true,
+            Some((best_score, _, _)) => score < *best_score,
+        };
+        if replace {
+            best = Some((score, cand_tr, out));
+        }
+    }
+
+    (best.map(|(_, tr, out)| (tr, out)), tested_count)
+}
+
+/// Builds a default new `Track` configuration for an imported MIDI track
+/// honoring `tuning_mode`, `try_user_tunings`, and `detect_non_ringing`.
+pub fn configure_auto_new_track(
+    smf: &Smf<'_>,
+    info: &SmfTrackInfo,
+    settings: &MidiImportSettings,
+) -> Track {
+    let kind = if info.is_drum {
+        InstrumentKind::Drums6
+    } else {
+        info.suggested_kind
+    };
+    let mut tr = Track::new(kind, 16, 0);
+    tr.clean_program = info.program & 0x7F;
+    tr.muted_program = tr.clean_program;
+    if tr.is_drum {
+        tr.string_count = 7;
+        tr.highest_note = 99;
+        tr.display_midi_notes = true;
+        tr.midi_channel_cfg = 9;
+        return tr;
+    }
+
+    if let Ok(ppq) = smf_ppq(smf) {
+        if settings.detect_non_ringing && detect_non_ringing_track(smf, info, ppq) {
+            tr.dont_let_ring = true;
+        }
+        if should_use_free_form(info, &tr, settings.tuning_mode) {
+            if settings.try_user_tunings {
+                let min_spaces = smf_required_plain_spaces_for_tracks(smf, ppq, &[info]);
+                let (_, plain_len) = build_bar_lines_from_smf(smf, ppq, min_spaces);
+                let (best, _) = try_best_user_tuning_for_track(
+                    smf,
+                    info,
+                    ppq,
+                    &tr,
+                    plain_len,
+                    false,
+                    false,
+                    None,
+                    settings,
+                );
+                if let Some((win_tr, _)) = best {
+                    return win_tr;
+                }
+            }
+            configure_free_form_7string(&mut tr, info.min_note, info.max_note);
+        }
+    }
+    tr
+}
+
 fn fits_normal_grid(notes: &[f64], w_start: usize, w_len: usize) -> bool {
     let mut used = vec![false; w_len];
     for &p in notes {
@@ -3709,12 +3843,6 @@ pub fn convert_smf_to_song(
     let mut tracks = Vec::with_capacity(infos.len());
     for (idx, info) in infos.iter().enumerate() {
         let mut tr = Track::new(info.suggested_kind, plain_space_count, (idx as u64) + 1);
-        if tr.is_drum {
-            // New-song MIDI imports with percussion default to a 7-string drum track.
-            tr.string_count = 7;
-        } else if should_use_free_form(info, &tr, settings.tuning_mode) {
-            configure_free_form_7string(&mut tr, info.min_note, info.max_note);
-        }
         tr.clean_program = info.program & 0x7F;
         tr.muted_program = tr.clean_program;
 
@@ -3722,17 +3850,53 @@ pub fn convert_smf_to_song(
             tr.dont_let_ring = true;
         }
 
-        let converted = convert_smf_track_into_spaces(
-            smf,
-            info,
-            ppq,
-            &tr,
-            plain_space_count,
-            true,
-            idx == 0,
-            Some(initial_tempo),
-            settings,
-        );
+        let mut precomputed: Option<TrackImportOutput> = None;
+        if tr.is_drum {
+            // New-song MIDI imports with percussion default to a 7-string drum track.
+            tr.string_count = 7;
+        } else if should_use_free_form(info, &tr, settings.tuning_mode) {
+            let mut used_user_tuning = false;
+            if settings.try_user_tunings {
+                let (best, tested_count) = try_best_user_tuning_for_track(
+                    smf,
+                    info,
+                    ppq,
+                    &tr,
+                    plain_space_count,
+                    true,
+                    idx == 0,
+                    Some(initial_tempo),
+                    settings,
+                );
+                if let Some((win_tr, win_out)) = best {
+                    tr = win_tr;
+                    precomputed = Some(win_out);
+                    used_user_tuning = true;
+                } else if tested_count > 0 {
+                    details.push(format!(
+                        "{}: none of your {tested_count} saved custom tuning(s) could fit without dropping notes, so Free-Form 7-string tuning was used.",
+                        info.name
+                    ));
+                }
+            }
+            if !used_user_tuning {
+                configure_free_form_7string(&mut tr, info.min_note, info.max_note);
+            }
+        }
+
+        let converted = precomputed.unwrap_or_else(|| {
+            convert_smf_track_into_spaces(
+                smf,
+                info,
+                ppq,
+                &tr,
+                plain_space_count,
+                true,
+                idx == 0,
+                Some(initial_tempo),
+                settings,
+            )
+        });
         status.escalate(converted.status);
         out_of_bounds_count += converted.out_of_bounds_count;
         discarded_count += converted.discarded_count;
@@ -3749,7 +3913,7 @@ pub fn convert_smf_to_song(
             title: source_name.to_string(),
             artist: String::new(),
             album: String::new(),
-            transcribed_by: "Rabit MIDI Import".to_string(),
+            transcribed_by: "Downstroke MIDI Import".to_string(),
             comment: String::new(),
         },
         bar_lines,

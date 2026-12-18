@@ -110,7 +110,7 @@ fn show_error_dialog(title: &str, message: &str) {
 }
 
 fn write_error_log(message: &str) -> Option<PathBuf> {
-    let path = std::env::temp_dir().join("rabit-error.log");
+    let path = std::env::temp_dir().join("downstroke-error.log");
     if std::fs::write(&path, message).is_ok() {
         Some(path)
     } else {
@@ -135,12 +135,12 @@ fn install_panic_hook() {
             .map(|loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()))
             .unwrap_or_else(|| "unknown location".to_string());
         let mut full = format!(
-            "Rabit encountered an unexpected error:\n\n{payload}\n\nLocation: {location}"
+            "Downstroke encountered an unexpected error:\n\n{payload}\n\nLocation: {location}"
         );
         if let Some(log_path) = write_error_log(&full) {
             full.push_str(&format!("\n\nDetails saved to:\n{}", log_path.display()));
         }
-        show_error_dialog("Rabit — Error", &full);
+        show_error_dialog("Downstroke — Error", &full);
     }));
 }
 
@@ -151,7 +151,7 @@ fn build_native_options(
     let mut viewport = egui::ViewportBuilder::default()
         .with_app_id("rabit")
         // eframe also copies this initial title onto the macOS app menu, so keep it plain there.
-        .with_title(if cfg!(target_os = "macos") { "Rabit" } else { "Untitled — Rabit" })
+        .with_title(if cfg!(target_os = "macos") { "Downstroke" } else { "Untitled — Rabit" })
         .with_inner_size([1280.0, 800.0])
         .with_min_inner_size([840.0, 520.0]);
 
@@ -194,7 +194,7 @@ fn run_with_renderer(
 
     let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         eframe::run_native(
-            "Rabit",
+            "Downstroke",
             native_options,
             Box::new(move |cc| {
                 app_started_inner.store(true, Ordering::SeqCst);
@@ -238,6 +238,10 @@ fn main() {
         ipc::InstanceStartup::Primary(handle) => handle,
     };
 
+    // macOS: an empty icon keeps the bundle's light/dark icon instead of replacing it in the Dock.
+    #[cfg(target_os = "macos")]
+    let icon = Some(Arc::new(egui::IconData::default()));
+    #[cfg(not(target_os = "macos"))]
     let icon = load_logo_rgba().map(|(rgba, width, height)| {
         Arc::new(egui::IconData {
             rgba,
@@ -248,67 +252,66 @@ fn main() {
 
     let ipc_slot = Arc::new(Mutex::new(Some(ipc_handle)));
 
-    // macOS: render through Metal (wgpu) and fall back to the deprecated OpenGL path.
-    // Elsewhere: try OpenGL (Glow) first; if initialization fails (common on clean
-    // Windows installs with basic display drivers), fall back to wgpu.
-    #[cfg(target_os = "macos")]
-    let (first_renderer, second_renderer, first_name, second_name) = (
-        eframe::Renderer::Wgpu,
-        eframe::Renderer::Glow,
-        "Metal (wgpu)",
-        "OpenGL (Glow)",
-    );
-    #[cfg(not(target_os = "macos"))]
-    let (first_renderer, second_renderer, first_name, second_name) = (
-        eframe::Renderer::Glow,
-        eframe::Renderer::Wgpu,
-        "OpenGL (Glow)",
-        "DirectX / WGPU",
-    );
+    // Prefer native Metal via Wgpu on macOS (avoiding deprecated OpenGL translation);
+    // elsewhere try OpenGL (Glow) first and fall back to Wgpu if initialization fails
+    // (common on clean Windows installs with Microsoft Basic Display / OpenGL 1.1 drivers).
+    let (primary_renderer, primary_name, fallback_renderer, fallback_name) =
+        if cfg!(target_os = "macos") {
+            (
+                eframe::Renderer::Wgpu,
+                "WGPU (Metal)",
+                eframe::Renderer::Glow,
+                "OpenGL (Glow)",
+            )
+        } else {
+            (
+                eframe::Renderer::Glow,
+                "OpenGL (Glow)",
+                eframe::Renderer::Wgpu,
+                "WGPU",
+            )
+        };
 
     SUPPRESS_PANIC_DIALOG.store(true, Ordering::SeqCst);
-    let glow_res = run_with_renderer(
-        first_renderer,
+    let primary_res = run_with_renderer(
+        primary_renderer,
         icon.clone(),
         cli_paths.clone(),
         Arc::clone(&ipc_slot),
     );
     SUPPRESS_PANIC_DIALOG.store(false, Ordering::SeqCst);
 
-    let glow_err = match glow_res {
+    let primary_err = match primary_res {
         Ok(()) => return,
         Err(err) => err,
     };
 
-    let can_retry_wgpu = ipc_slot.lock().map(|g| g.is_some()).unwrap_or(false);
-    if !can_retry_wgpu {
-        let mut msg = format!("Rabit failed after startup:\n\n{glow_err}");
+    let can_retry_fallback = ipc_slot.lock().map(|g| g.is_some()).unwrap_or(false);
+    if !can_retry_fallback {
+        let mut msg = format!("Downstroke failed after startup:\n\n{primary_err}");
         if let Some(log_path) = write_error_log(&msg) {
             msg.push_str(&format!("\n\nDetails saved to:\n{}", log_path.display()));
         }
-        show_error_dialog("Rabit — Error", &msg);
+        show_error_dialog("Downstroke — Error", &msg);
         std::process::exit(1);
     }
 
-    if let Err(wgpu_err) = run_with_renderer(
-        second_renderer,
+    if let Err(fallback_err) = run_with_renderer(
+        fallback_renderer,
         icon,
         cli_paths,
         ipc_slot,
     ) {
         let mut msg = format!(
-            "Rabit could not initialize graphics rendering.\n\n\
-             {first_name} error:\n{glow_err}\n\n\
-             {second_name} fallback error:\n{wgpu_err}"
-        );
-        #[cfg(not(target_os = "macos"))]
-        msg.push_str(
-            "\n\nMake sure graphics drivers are installed or Windows DirectX 12 / WARP is available.",
+            "Downstroke could not initialize graphics rendering.\n\n\
+             {primary_name} error:\n{primary_err}\n\n\
+             {fallback_name} fallback error:\n{fallback_err}\n\n\
+             Make sure graphics drivers are installed (Vulkan / Metal / DirectX 12)."
         );
         if let Some(log_path) = write_error_log(&msg) {
             msg.push_str(&format!("\n\nDetails saved to:\n{}", log_path.display()));
         }
-        show_error_dialog("Rabit — Startup Error", &msg);
+        show_error_dialog("Downstroke — Startup Error", &msg);
         std::process::exit(1);
     }
 }

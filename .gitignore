@@ -3,6 +3,10 @@
 
 # Only allow these files and folders
 !.gitignore
+!.cargo/
+!.github/
+!Cargo.lock
+!LICENSE
 !Cargo.toml
 !README.md
 !build.rs

@@ -116,6 +116,7 @@ pub struct EditorState {
     pub play_while_editing: PlayWhileEditingMode,
     pub ignore_repeats_on_playback: bool,
     pub status_notice: Option<String>,
+    pub song_revision: u64,
     next_uid: u64,
 }
 
@@ -149,6 +150,7 @@ impl EditorState {
             play_while_editing: PlayWhileEditingMode::CurrentTrack,
             ignore_repeats_on_playback: false,
             status_notice: None,
+            song_revision: 1,
             next_uid,
         }
     }
@@ -201,6 +203,7 @@ impl EditorState {
         }
         self.redo_stack.clear();
         self.dirty = true;
+        self.song_revision = self.song_revision.wrapping_add(1);
     }
 
     pub fn undo(&mut self) -> bool {
@@ -215,6 +218,7 @@ impl EditorState {
         self.selection_anchor = None;
         self.digit_session = None;
         self.dirty = true;
+        self.song_revision = self.song_revision.wrapping_add(1);
         self.status_notice = Some("Undid last edit.".to_string());
         true
     }
@@ -231,6 +235,7 @@ impl EditorState {
         self.selection_anchor = None;
         self.digit_session = None;
         self.dirty = true;
+        self.song_revision = self.song_revision.wrapping_add(1);
         self.status_notice = Some("Redid edit.".to_string());
         true
     }
@@ -250,6 +255,7 @@ impl EditorState {
         self.selection = None;
         self.selection_anchor = None;
         self.digit_session = None;
+        self.song_revision = self.song_revision.wrapping_add(1);
         self.clamp_cursor();
     }
 
@@ -1881,6 +1887,8 @@ impl EditorState {
         }
         self.push_undo();
         self.song.tracks.remove(idx);
+        self.selection = None;
+        self.selection_anchor = None;
         self.clamp_cursor();
     }
 
@@ -1891,6 +1899,8 @@ impl EditorState {
         }
         self.push_undo();
         self.song.tracks.swap(idx, target as usize);
+        self.selection = None;
+        self.selection_anchor = None;
         if self.cursor.track_idx == idx {
             self.cursor.track_idx = target as usize;
         } else if self.cursor.track_idx == target as usize {

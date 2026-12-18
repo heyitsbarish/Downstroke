@@ -390,7 +390,7 @@ pub fn app_menus() -> Vec<TopMenu> {
         TopMenu {
             title: "Help",
             nodes: vec![
-                Item(C::UserGuide, "Rabit User Guide", None),
+                Item(C::UserGuide, "Downstroke User Guide", None),
                 Item(C::KeyboardShortcuts, "Keyboard Shortcuts & Effects", Some("Cmd+Slash")),
                 Sep,
                 Item(C::SampleSongs, "Sample Songs…", None),
@@ -454,20 +454,20 @@ impl NativeMenu {
         };
 
         let app_menu = Submenu::with_items(
-            "Rabit",
+            "Downstroke",
             true,
             &[
-                &b.item(C::About, "About Rabit", None),
+                &b.item(C::About, "About Downstroke", None),
                 &sep(),
                 &b.item(C::Settings, "Settings…", Some("Cmd+Comma")),
                 &sep(),
                 &PredefinedMenuItem::services(None),
                 &sep(),
-                &PredefinedMenuItem::hide(Some("Hide Rabit")),
+                &PredefinedMenuItem::hide(Some("Hide Downstroke")),
                 &PredefinedMenuItem::hide_others(None),
                 &PredefinedMenuItem::show_all(None),
                 &sep(),
-                &b.item(C::Quit, "Quit Rabit", Some("Cmd+Q")),
+                &b.item(C::Quit, "Quit Downstroke", Some("Cmd+Q")),
             ],
         )
         .expect("app menu");
