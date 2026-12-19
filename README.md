@@ -59,7 +59,11 @@ Themes you can edit and share:
 
 <p align="center"><img src="macos/screenshots/options-themes-songs.png" width="833" alt="Theme settings and About panel"></p>
 
-## Build and install
+## Download
+
+Get the latest version from the [Releases page](https://github.com/heyitsbarish/Downstroke/releases/latest). Unzip it and drag Downstroke to your Applications folder. It needs a Mac with Apple Silicon and macOS 26 or newer, and it is signed and notarized by Apple.
+
+## Build it yourself
 
 You need a Mac with Apple Silicon, macOS 26 or newer, [Rust](https://rustup.rs/) and Apple's command line tools (`xcode-select --install`).
 

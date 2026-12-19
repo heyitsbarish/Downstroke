@@ -23,7 +23,8 @@ described at the top of that script.
 - `macos/VERSION` is Downstroke's version.
 - `version` in `Cargo.toml` is the Rabit version it is based on, shown in the About panel.
 
-Pushing a `downstroke-v*` tag makes a draft GitHub release. Rabit's own `v*` tags don't.
+Releases are made on a Mac, so the signing key never leaves it: run `macos/release.sh`, then
+attach the zip to a GitHub release tagged `downstroke-v<version>`.
 
 ## Merging a Rabit release
 
