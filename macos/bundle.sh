@@ -34,9 +34,15 @@ cp LICENSE "$APP/Contents/Resources/"
 # Finder metadata (screenshots carry some) makes codesign fail.
 xattr -cr "$APP"
 
-# Ad-hoc signature (required to run on Apple Silicon); replace "-" with a
-# Developer ID identity to distribute.
-codesign --force --deep --sign - "$APP"
+# Ad-hoc signature by default (required to run on Apple Silicon). macos/release.sh
+# sets SIGN_IDENTITY to a Developer ID certificate. Both use the hardened runtime,
+# which notarization requires, so local builds behave like released ones.
+SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+  codesign --force --options runtime --sign - "$APP"
+else
+  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP"
+fi
 
 echo "Built $APP ($(lipo -archs "$APP/Contents/MacOS/downstroke"))"
 if [[ "${1:-}" == "--install" ]]; then

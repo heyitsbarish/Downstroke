@@ -13,9 +13,10 @@ macos/bundle.sh --install  # same, then copies it to /Applications
 cargo run -- song.tbt      # quick debug run
 ```
 
-The app is ad-hoc signed, so it runs on the Mac that built it. To share it without
-security warnings, sign it with a Developer ID (change the `codesign` identity in
-`bundle.sh`) and have Apple notarize it.
+`bundle.sh` signs ad hoc, which is fine on the Mac that built it. To share the app, run
+`macos/release.sh`: it signs with a Developer ID certificate, has Apple notarize the app,
+and writes `target/release/Downstroke-<version>-arm64.zip`. The one-time setup is
+described at the top of that script.
 
 ## Versions
 
@@ -49,6 +50,7 @@ Then check these by hand:
 | Path | Purpose |
 | --- | --- |
 | `macos/bundle.sh` | Builds `Downstroke.app` |
+| `macos/release.sh` | Builds, signs, notarizes and zips the app for distribution |
 | `macos/Info.plist` | App details and the `.tbt` document type |
 | `macos/icon/` | App icon; `build-icon.sh` recompiles it (needs the full Xcode) |
 | `macos/screenshots/`, `macos/USER_GUIDE.html` | README and user guide |
