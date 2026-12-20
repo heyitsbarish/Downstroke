@@ -10,6 +10,8 @@ use muda::{
     AboutMetadata, CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuId, MenuItem,
     PredefinedMenuItem, Submenu,
 };
+use crate::model::STRING_EFFECTS;
+use crate::ui::dialogs::TrackEffectFocus;
 use std::collections::HashMap;
 use std::sync::mpsc;
 
@@ -44,6 +46,8 @@ pub enum MenuCmd {
     ShiftNotesRightAll,
     ShiftBarLinesLeft,
     ShiftBarLinesRight,
+    ShiftNotesAndBarsLeft,
+    ShiftNotesAndBarsRight,
     MoveNoteUp,
     MoveNoteDown,
     DuplicateBar,
@@ -64,6 +68,12 @@ pub enum MenuCmd {
     TimeAtCursor,
     TrackProperties,
     TrackEffects,
+    TrackEffect(TrackEffectFocus),
+    StrokeDown,
+    StrokeUp,
+    StringEffect(u8),
+    MutedString,
+    StopString,
     AddTrack,
     MoveTracks,
     PlayAll,
@@ -76,6 +86,7 @@ pub enum MenuCmd {
     ZoomOut,
     ZoomReset,
     ToggleToolbarLabels,
+    ToggleBeatLines,
     ToggleWindowMenus,
     NextTab,
     PrevTab,
@@ -110,6 +121,12 @@ impl MenuCmd {
             MenuCmd::MoveNoteUp => key(Key::ArrowUp, cmd),
             MenuCmd::MoveNoteDown => key(Key::ArrowDown, cmd),
             MenuCmd::ClearTrackEffects => key(Key::Backspace, cmd),
+            // Control-key editing shortcuts in text fields.
+            MenuCmd::ToggleOpenRepeat => key(Key::E, Modifiers::CTRL),
+            MenuCmd::CreateAtr => key(Key::W, Modifiers::CTRL),
+            MenuCmd::StrokeDown => key(Key::D, Modifiers::CTRL),
+            MenuCmd::StrokeUp => key(Key::U, Modifiers::CTRL),
+            MenuCmd::TrackEffect(TrackEffectFocus::Volume) => key(Key::H, Modifiers::CTRL),
             _ => None,
         }
     }
@@ -150,6 +167,7 @@ pub struct MenuState {
     pub rewind_on_stop: bool,
     pub play_repeats: bool,
     pub toolbar_labels: bool,
+    pub beat_lines: bool,
     pub window_menus: bool,
 }
 
@@ -180,6 +198,7 @@ impl MenuState {
             C::ToggleRewindOnStop => self.rewind_on_stop,
             C::TogglePlayRepeats => self.play_repeats,
             C::ToggleToolbarLabels => self.toolbar_labels,
+            C::ToggleBeatLines => self.beat_lines,
             C::ToggleWindowMenus => self.window_menus,
             _ => false,
         }
@@ -266,6 +285,7 @@ pub struct TopMenu {
 pub fn app_menus() -> Vec<TopMenu> {
     use MenuCmd as C;
     use Node::*;
+    use TrackEffectFocus as Fx;
     vec![
         TopMenu {
             title: "File",
@@ -320,6 +340,9 @@ pub fn app_menus() -> Vec<TopMenu> {
                         Sep,
                         Item(C::ShiftBarLinesLeft, "Shift Bar Lines Left", None),
                         Item(C::ShiftBarLinesRight, "Shift Bar Lines Right", None),
+                        Sep,
+                        Item(C::ShiftNotesAndBarsLeft, "Shift Notes and Bar Lines Left", Some("Cmd+Alt+Left")),
+                        Item(C::ShiftNotesAndBarsRight, "Shift Notes and Bar Lines Right", Some("Cmd+Alt+Right")),
                     ],
                 ),
                 Item(C::MoveNoteUp, "Move Note Up a String", Some("Cmd+Up")),
@@ -334,20 +357,56 @@ pub fn app_menus() -> Vec<TopMenu> {
             ],
         },
         TopMenu {
+            title: "Create",
+            nodes: vec![
+                Item(C::ToggleBarLine, "Bar Line", None),
+                Item(C::ToggleStaffBreak, "Double Bar / Staff Break", Some("Cmd+B")),
+                Item(C::ToggleOpenRepeat, "Open Repeat", Some("Ctrl+E")),
+                Item(C::RepeatClose, "Close Repeat…", Some("Ctrl+R")),
+                Sep,
+                Item(C::MutedString, "Muted String", None),
+                Item(C::StopString, "Stop String", None),
+                Sub(
+                    "Note Effect",
+                    STRING_EFFECTS
+                        .iter()
+                        .map(|e| Item(C::StringEffect(e.code), e.label, None))
+                        .collect(),
+                ),
+                Sep,
+                Item(C::TrackEffects, "Track Effects at Cursor…", None),
+                Sub(
+                    "Track Effect",
+                    vec![
+                        Item(C::TrackEffect(Fx::Tempo), "Tempo…", Some("Ctrl+T")),
+                        Item(C::TrackEffect(Fx::Instrument), "Instrument…", Some("Ctrl+I")),
+                        Item(C::TrackEffect(Fx::Volume), "Volume (Velocity)…", Some("Ctrl+H")),
+                        Item(C::TrackEffect(Fx::ExtCc7), "Track Volume…", None),
+                        Item(C::TrackEffect(Fx::ExtCc11), "Expression…", None),
+                        Sep,
+                        Item(C::TrackEffect(Fx::Pan), "Pan…", None),
+                        Item(C::TrackEffect(Fx::PitchBend), "Pitch Bend…", None),
+                        Item(C::TrackEffect(Fx::Modulation), "Modulation…", None),
+                        Item(C::TrackEffect(Fx::Reverb), "Reverb…", None),
+                        Item(C::TrackEffect(Fx::Chorus), "Chorus…", None),
+                        Sep,
+                        Item(C::StrokeDown, "Stroke Down", Some("Ctrl+D")),
+                        Item(C::StrokeUp, "Stroke Up", Some("Ctrl+U")),
+                    ],
+                ),
+                Sep,
+                Item(C::CreateAtr, "Alternate-Time Region…", Some("Ctrl+W")),
+                Item(C::RemoveAtr, "Remove Alternate-Time Region", None),
+            ],
+        },
+        TopMenu {
             title: "Song",
             nodes: vec![
-                Item(C::TitleComments, "Title & Comments…", None),
+                Item(C::TitleComments, "Song Info & Sections…", Some("Ctrl+L")),
                 Item(C::Tempo, "Tempo & Tap Tempo…", Some("Cmd+Shift+T")),
                 Sep,
                 Item(C::AddBars, "Add Bars…", None),
                 Item(C::RecreateBarLines, "Recreate Bar Lines…", None),
-                Item(C::ToggleBarLine, "Toggle Bar Line at Cursor", None),
-                Item(C::ToggleStaffBreak, "Toggle Double Bar / Staff Break", Some("Cmd+B")),
-                Item(C::ToggleOpenRepeat, "Toggle Open Repeat", None),
-                Item(C::RepeatClose, "Repeat Close…", None),
-                Sep,
-                Item(C::CreateAtr, "Create Alternate-Time Region…", None),
-                Item(C::RemoveAtr, "Remove Alternate-Time Region", None),
                 Sep,
                 Item(C::TimeAtCursor, "Time at Cursor…", Some("Cmd+I")),
             ],
@@ -356,7 +415,6 @@ pub fn app_menus() -> Vec<TopMenu> {
             title: "Track",
             nodes: vec![
                 Item(C::TrackProperties, "Track Properties…", Some("Cmd+A")),
-                Item(C::TrackEffects, "Track Effects at Cursor…", None),
                 Sep,
                 Item(C::AddTrack, "New Track…", Some("Cmd+Alt+N")),
                 Item(C::MoveTracks, "Move / Delete Tracks…", None),
@@ -381,6 +439,7 @@ pub fn app_menus() -> Vec<TopMenu> {
                 Item(C::ZoomOut, "Zoom Out", Some("Cmd+Minus")),
                 Item(C::ZoomReset, "Actual Size", Some("Cmd+0")),
                 Sep,
+                Check(C::ToggleBeatLines, "Show Beat Lines", None),
                 Check(C::ToggleToolbarLabels, "Show Control Bar Labels", None),
                 Check(C::ToggleWindowMenus, "Show Menus in Window", None),
                 Sep,
@@ -438,9 +497,43 @@ pub fn shortcut_glyphs(accel: &str) -> String {
         "Tab" => "⇥",
         "Up" => "↑",
         "Down" => "↓",
+        "Left" => "←",
+        "Right" => "→",
         k => k,
     });
     out
+}
+
+/// muda registers "Enter" as the number pad's Enter key, which laptops don't have.
+/// Switch those menu items to the main Return key (shown as ↩).
+fn use_return_key_equivalents() {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_foundation::NSString;
+
+    unsafe fn walk(menu: &AnyObject) {
+        let count: isize = msg_send![menu, numberOfItems];
+        for i in 0..count {
+            let item: Option<Retained<AnyObject>> = msg_send![menu, itemAtIndex: i];
+            let Some(item) = item else { continue };
+            let key: Retained<NSString> = msg_send![&*item, keyEquivalent];
+            if key.to_string() == "\u{3}" {
+                let _: () = msg_send![&*item, setKeyEquivalent: &*NSString::from_str("\r")];
+            }
+            let sub: Option<Retained<AnyObject>> = msg_send![&*item, submenu];
+            if let Some(sub) = sub {
+                walk(&sub);
+            }
+        }
+    }
+    unsafe {
+        let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+        let menu: Option<Retained<AnyObject>> = msg_send![&*app, mainMenu];
+        if let Some(menu) = menu {
+            walk(&menu);
+        }
+    }
 }
 
 impl NativeMenu {
@@ -508,6 +601,7 @@ impl NativeMenu {
             menu.append(sub).expect("menu");
         }
         menu.init_for_nsapp();
+        use_return_key_equivalents();
         window_menu.set_as_windows_menu_for_nsapp();
         if let Some(help) = &help_menu {
             help.set_as_help_menu_for_nsapp();
@@ -623,17 +717,33 @@ impl NativeMenu {
 mod tests {
     use super::*;
 
+    fn collect(nodes: &[Node], out: &mut Vec<(MenuCmd, Option<&'static str>)>) {
+        for node in nodes {
+            match node {
+                Node::Item(cmd, _, sc) | Node::Check(cmd, _, sc) => out.push((*cmd, *sc)),
+                Node::Sub(_, children) => collect(children, out),
+                _ => {}
+            }
+        }
+    }
+
+    /// Every shortcut parses, and no shortcut or command appears twice.
     #[test]
-    fn accelerators_parse() {
-        for s in [
-            "Cmd+Comma", "Cmd+Q", "Cmd+Shift+I", "Cmd+E", "Cmd+N", "Cmd+O", "Cmd+W", "Cmd+S",
-            "Cmd+Shift+S", "Cmd+Alt+S", "Cmd+Z",
-            "Cmd+Shift+Z", "Cmd+X", "Cmd+C", "Cmd+V", "Cmd+Backspace", "Cmd+Up", "Cmd+Down",
-            "Cmd+D", "Cmd+Shift+D", "Cmd+G", "Cmd+Shift+T", "Cmd+B", "Cmd+I", "Cmd+A",
-            "Cmd+Alt+N", "Cmd+Enter", "Cmd+Shift+Enter", "Cmd+Period", "Cmd+K", "Cmd+Equal",
-            "Cmd+Minus", "Cmd+0", "Ctrl+Tab", "Ctrl+Shift+Tab", "Cmd+Slash",
-        ] {
-            assert!(s.parse::<Accelerator>().is_ok(), "{s}");
+    fn menu_shortcuts_are_valid_and_unique() {
+        let mut items = Vec::new();
+        for top in app_menus() {
+            collect(&top.nodes, &mut items);
+        }
+        let mut cmds = std::collections::HashSet::new();
+        // Keys used by the Downstroke and Window menus, including the system's own.
+        let mut keys: std::collections::HashSet<&str> =
+            ["Cmd+Comma", "Cmd+Q", "Cmd+H", "Cmd+M", "Ctrl+Tab", "Ctrl+Shift+Tab"].into();
+        for (cmd, sc) in items {
+            assert!(cmds.insert(cmd), "{cmd:?} is in two menus");
+            if let Some(sc) = sc {
+                assert!(sc.parse::<Accelerator>().is_ok(), "{sc}");
+                assert!(keys.insert(sc), "{sc} is used twice");
+            }
         }
     }
 }
@@ -644,7 +754,8 @@ mod tests {
 
 use super::{default_midi_export_name, RabitApp};
 use crate::tbt::export_ascii_text;
-use crate::ui::dialogs::{ActiveDialog, AtrMode, HelperTab, OptionsTab};
+use crate::model::{MUTED_STRING, STOPPED_STRING};
+use crate::ui::dialogs::{ActiveDialog, HelperTab, OptionsTab};
 
 impl RabitApp {
     pub(super) fn menu_state(&self) -> MenuState {
@@ -667,6 +778,7 @@ impl RabitApp {
             rewind_on_stop: self.options.rewind_on_stop,
             play_repeats: !ed.ignore_repeats_on_playback,
             toolbar_labels: self.options.display_toolbar_labels,
+            beat_lines: self.options.active_show_subdivision_lines(),
             window_menus: self.options.show_window_menus,
         }
     }
@@ -794,6 +906,8 @@ impl RabitApp {
             C::ShiftNotesRightAll => self.try_shift_notes(true, 1),
             C::ShiftBarLinesLeft => self.current_editor_mut().shift_bar_lines(-1),
             C::ShiftBarLinesRight => self.current_editor_mut().shift_bar_lines(1),
+            C::ShiftNotesAndBarsLeft => self.try_shift_notes_and_bars(-1),
+            C::ShiftNotesAndBarsRight => self.try_shift_notes_and_bars(1),
             C::MoveNoteUp => {
                 self.current_editor_mut().move_note_vertical(-1);
             }
@@ -815,10 +929,7 @@ impl RabitApp {
                 };
             }
             C::GoToBar => self.dialog = ActiveDialog::GoToBar { bar: 1 },
-            C::TitleComments => {
-                self.dialog =
-                    ActiveDialog::TitleComments(self.current_editor().song.metadata.clone());
-            }
+            C::TitleComments => self.open_title_comments_dialog(),
             C::Tempo => {
                 self.dialog = ActiveDialog::Tempo {
                     bpm: self.current_editor().song.initial_tempo.clamp(30, 500),
@@ -854,15 +965,7 @@ impl RabitApp {
                 };
                 self.dialog = ActiveDialog::RepeatClose { count: init_cnt };
             }
-            C::CreateAtr => {
-                if self.current_editor().selection.is_some() {
-                    self.dialog = ActiveDialog::Atr {
-                        mode: AtrMode::Triplet,
-                        custom_num: 3,
-                        custom_den: 2,
-                    };
-                }
-            }
+            C::CreateAtr => self.open_atr_dialog(),
             C::RemoveAtr => {
                 if let Err(msg) = self.current_editor_mut().remove_atr() {
                     self.dialog = ActiveDialog::Error(msg);
@@ -874,6 +977,25 @@ impl RabitApp {
                 self.open_track_properties(ti);
             }
             C::TrackEffects => self.open_track_effects(false),
+            C::TrackEffect(focus) => self.open_track_effects_with_focus(false, focus),
+            C::StrokeDown => self.current_editor_mut().toggle_track_stroke(true),
+            C::StrokeUp => self.current_editor_mut().toggle_track_stroke(false),
+            C::StringEffect(code) => self.current_editor_mut().toggle_string_effect(code),
+            C::MutedString => {
+                if self.current_editor_mut().enter_muted_or_stopped(MUTED_STRING) {
+                    let doc = &self.tabs[self.active_tab];
+                    self.midi.preview_space(
+                        &doc.editor.song,
+                        doc.editor.cursor.track_idx,
+                        doc.editor.cursor.space_idx,
+                        doc.editor.play_while_editing,
+                        &self.options,
+                    );
+                }
+            }
+            C::StopString => {
+                self.current_editor_mut().enter_muted_or_stopped(STOPPED_STRING);
+            }
             C::AddTrack => self.open_add_track_dialog(),
             C::MoveTracks => self.dialog = ActiveDialog::MoveTracks,
             C::PlayAll => self.start_play(false),
@@ -894,6 +1016,14 @@ impl RabitApp {
             C::ToggleToolbarLabels => {
                 self.options.display_toolbar_labels = !self.options.display_toolbar_labels;
                 self.options.save();
+            }
+            C::ToggleBeatLines => {
+                // Saved with the theme, like the matching option in Settings.
+                let name = self.options.active_theme_name.clone();
+                if let Some(t) = self.options.themes.iter_mut().find(|t| t.name == name) {
+                    t.show_subdivision_lines = !t.show_subdivision_lines;
+                    let _ = crate::theme::AppOptions::save_theme_file(t);
+                }
             }
             C::ToggleWindowMenus => {
                 self.options.show_window_menus = !self.options.show_window_menus;

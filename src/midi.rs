@@ -555,11 +555,28 @@ impl MidiEngine {
                 }
             }
 
+            let plain_pos = tr.track_space_to_plain(sp_idx);
+            let cur_cc7 = tr
+                .ext_cc7
+                .range(..=plain_pos)
+                .next_back()
+                .map(|(_, &v)| v.min(127))
+                .or(tr.initial_cc7)
+                .unwrap_or(127);
+            let cur_cc11 = tr
+                .ext_cc11
+                .range(..=plain_pos)
+                .next_back()
+                .map(|(_, &v)| v.min(127))
+                .or(tr.initial_cc11)
+                .unwrap_or(127);
+
             if opts.enable_bank_selection && bank != 0 {
                 Self::send_raw(&self.conn, &[0xB0 | ch, 0x00, bank]);
             }
             Self::send_raw(&self.conn, &[0xC0 | ch, program]);
-            Self::send_raw(&self.conn, &[0xB0 | ch, 0x07, 127]);
+            Self::send_raw(&self.conn, &[0xB0 | ch, 0x07, cur_cc7]);
+            Self::send_raw(&self.conn, &[0xB0 | ch, 0x0B, cur_cc11]);
             Self::send_raw(&self.conn, &[0xB0 | ch, 0x0A, pan]);
             Self::send_raw(&self.conn, &[0xB0 | ch, 0x5B, reverb]);
             Self::send_raw(&self.conn, &[0xB0 | ch, 0x5D, chorus]);
@@ -701,6 +718,7 @@ struct TimelineMoment {
     bpm_changes: Vec<u16>,
     metronome_beat_is_first: Option<bool>,
     metronome_off: bool,
+    ext_cc_events: Vec<(u8, u8, u8)>, // (channel, cc_number, value)
     track_spaces: Vec<(usize, usize)>, // (rt_idx, sp_idx)
 }
 
@@ -750,7 +768,7 @@ fn run_playback_loop(
     }
 
     // 1. Chronological catch-up scan over `seq[0..start_seq_idx]` so EVERY prior Tempo and Track Effect is active!
-    let mut cur_bpm = song.initial_tempo.clamp(30, 500);
+    let mut cur_bpm = song.effective_initial_bpm();
     for &plain_sp in &seq[..start_seq_idx] {
         // Collect any Tempo FX within this plain space across ALL tracks sorted by fractional offset
         let mut tempo_hits: Vec<(f64, u16)> = Vec::new();
@@ -769,7 +787,7 @@ fn run_playback_loop(
         }
         tempo_hits.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (_, bpm) in tempo_hits {
-            cur_bpm = bpm;
+            cur_bpm = bpm as f64;
         }
     }
 
@@ -788,8 +806,17 @@ fn run_playback_loop(
         let mut modulation = tr.modulation & 0x7F;
         let mut pitch_bend = tr.pitch_bend;
 
+        let mut cur_cc7 = tr.initial_cc7.unwrap_or(127).min(127);
+        let mut cur_cc11 = tr.initial_cc11.unwrap_or(127).min(127);
+
         // Scan chronological playback history up to `start_seq_idx`
         for &plain_sp in &seq[..start_seq_idx] {
+            if let Some(&v) = tr.ext_cc7.get(&plain_sp) {
+                cur_cc7 = v.min(127);
+            }
+            if let Some(&v) = tr.ext_cc11.get(&plain_sp) {
+                cur_cc11 = v.min(127);
+            }
             if let Some(entries) = all_track_buckets[ti].get(&plain_sp) {
                 for &(sp_idx, _) in entries {
                     if let Some(effs) = tr.track_effects.get(&sp_idx) {
@@ -821,8 +848,8 @@ fn run_playback_loop(
             MidiEngine::send_raw(&conn, &[0xB0 | ch, 0x00, bank]);
         }
         MidiEngine::send_raw(&conn, &[0xC0 | ch, program]);
-        MidiEngine::send_raw(&conn, &[0xB0 | ch, 0x07, 127]);
-        MidiEngine::send_raw(&conn, &[0xB0 | ch, 0x0B, 127]);
+        MidiEngine::send_raw(&conn, &[0xB0 | ch, 0x07, cur_cc7]);
+        MidiEngine::send_raw(&conn, &[0xB0 | ch, 0x0B, cur_cc11]);
         MidiEngine::send_raw(&conn, &[0xB0 | ch, 0x0A, pan]);
         MidiEngine::send_raw(&conn, &[0xB0 | ch, 0x5B, reverb]);
         MidiEngine::send_raw(&conn, &[0xB0 | ch, 0x5D, chorus]);
@@ -902,8 +929,23 @@ fn run_playback_loop(
             }
         }
 
-        // Active track spaces at exact ATR fractional ticks
+        // Active track spaces at exact ATR fractional ticks & plain-space extended CC events
         for (rt_idx, rt) in runtimes.iter().enumerate() {
+            let tr = &song.tracks[rt.ti];
+            if let Some(&v) = tr.ext_cc7.get(&plain_sp) {
+                timeline
+                    .entry(base_tick)
+                    .or_default()
+                    .ext_cc_events
+                    .push((rt.ch, 0x07, v.min(127)));
+            }
+            if let Some(&v) = tr.ext_cc11.get(&plain_sp) {
+                timeline
+                    .entry(base_tick)
+                    .or_default()
+                    .ext_cc_events
+                    .push((rt.ch, 0x0B, v.min(127)));
+            }
             if let Some(entries) = all_track_buckets[rt.ti].get(&plain_sp) {
                 for &(sp_idx, frac) in entries {
                     let ev_tick = base_tick + (frac * TICKS_PER_SPACE).round() as i64;
@@ -932,7 +974,7 @@ fn run_playback_loop(
         }
         let delta_ticks = tick - prev_tick;
         if delta_ticks > 0 {
-            let sec_per_tick = 60.0 / (cur_bpm as f64) / 4.0 / TICKS_PER_SPACE;
+            let sec_per_tick = 60.0 / cur_bpm / 4.0 / TICKS_PER_SPACE;
             next_deadline += Duration::from_secs_f64((delta_ticks as f64) * sec_per_tick);
             loop {
                 if stop_flag.load(Ordering::SeqCst) {
@@ -952,7 +994,7 @@ fn run_playback_loop(
         prev_tick = tick;
 
         for &bpm in &moment.bpm_changes {
-            cur_bpm = bpm;
+            cur_bpm = bpm as f64;
         }
 
         if let Some((plain_sp, bar_num)) = moment.playhead {
@@ -960,12 +1002,16 @@ fn run_playback_loop(
                 s.is_playing = true;
                 s.current_plain_space = plain_sp;
                 s.current_bar = bar_num;
-                s.current_bpm = cur_bpm;
+                s.current_bpm = cur_bpm.round() as u16;
             }
         } else if !moment.bpm_changes.is_empty() {
             if let Ok(mut s) = shared.lock() {
-                s.current_bpm = cur_bpm;
+                s.current_bpm = cur_bpm.round() as u16;
             }
+        }
+
+        for &(ch, cc_num, val) in &moment.ext_cc_events {
+            MidiEngine::send_raw(&conn, &[0xB0 | ch, cc_num, val]);
         }
 
         if moment.metronome_off {

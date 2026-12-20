@@ -7,25 +7,25 @@ pub mod widgets;
 
 use crate::editor::{EditorState, FadeShape, MidiExistingPlacement, PastePrep, PlayWhileEditingMode};
 use crate::ipc::{bring_app_to_foreground, IpcCommand, IpcPrimaryHandle};
-use crate::midi::MidiEngine;
-#[cfg(not(target_os = "macos"))]
-use crate::midi::RSYNTH_PIPE_PORT_NAME;
 #[cfg(target_os = "macos")]
-use crate::midi::BUILTIN_SYNTH_PORT_NAME;
+use crate::midi::{MidiEngine, BUILTIN_SYNTH_PORT_NAME};
+#[cfg(not(target_os = "macos"))]
+use crate::midi::{MidiEngine, PlaybackShared, RSYNTH_PIPE_PORT_NAME};
 use crate::midi2tab::{
     convert_smf_to_song, inspect_smf_tracks, ConversionStatus, MidiImportSettings, MAX_RABIT_TRACKS,
 };
 use crate::model::{
     string_effect_from_char, track_fx, track_instrument_emoji, InstrumentKind, Song, Track,
-    MUTED_STRING, STOPPED_STRING,
+    MUTED_STRING, STOPPED_STRING, STRING_EFFECTS,
 };
+use crate::rbt_ext::IntegrityStatus;
 use crate::tbt::{dump_tbt_debug_report, export_ascii_text, parse_tbt_file, write_tbt_file};
 use crate::theme::{AppOptions, ThemeColors};
 use canvas::{render_tab_canvas, CanvasAction, CanvasScrollState};
 use dialogs::{
     apply_theme_to_egui, match_tuning_preset_name, render_active_dialog, ActiveDialog, AtrMode,
     ControllerChoice, DialogAction, HelperTab, ImportMidiRow, ImportMidiState, ImportRowDest,
-    OptionsTab, TrackPropTab, TuningNoteUpdateMode,
+    OptionsTab, TrackEffectFocus, TrackPropTab, TuningNoteUpdateMode,
 };
 use egui::{
     Align, Align2, Color32, Context, CornerRadius, Event, FontId, Key, Layout, Pos2, Rect, Sense,
@@ -104,7 +104,12 @@ pub struct RabitApp {
     last_theme_name: String,
     last_window_title: String,
     status_time_cache: Option<((u64, u64, u64, bool, u16), (u64, u64, u16))>,
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    live_time_cache: Option<((u64, u64, usize, bool), u64)>,
+    status_notice_cache: Option<(String, Instant)>,
     toolbar_show_initial_tempo: bool,
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    last_modern_toolbar: bool,
     playback_tab_id: Option<u64>,
     playback_mode_all: Option<bool>,
     playback_start_pos: Option<(usize, usize)>,
@@ -151,7 +156,10 @@ impl RabitApp {
             last_theme_name: options.active_theme_name.clone(),
             last_window_title: String::new(),
             status_time_cache: None,
+            live_time_cache: None,
+            status_notice_cache: None,
             toolbar_show_initial_tempo: false,
+            last_modern_toolbar: options.modern_toolbar,
             playback_tab_id: None,
             playback_mode_all: None,
             playback_start_pos: None,
@@ -222,6 +230,29 @@ impl RabitApp {
         vals
     }
 
+    #[cfg(not(target_os = "macos"))]
+    fn cached_playback_time_ms(&mut self, plain_space: usize) -> u64 {
+        let doc = &self.tabs[self.active_tab];
+        let tab_id = doc.id;
+        let ed = &doc.editor;
+        let key = (
+            tab_id,
+            ed.song_revision,
+            plain_space,
+            ed.ignore_repeats_on_playback,
+        );
+        if let Some((cached_key, ms)) = self.live_time_cache {
+            if cached_key == key {
+                return ms;
+            }
+        }
+        let ms = ed
+            .song
+            .time_at_cursor_ms(plain_space as f64, ed.ignore_repeats_on_playback);
+        self.live_time_cache = Some((key, ms));
+        ms
+    }
+
     fn normalize_path_key(path: &Path) -> String {
         let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| {
             if path.is_absolute() {
@@ -251,6 +282,13 @@ impl RabitApp {
         title_fallback: Option<String>,
         notice: String,
     ) {
+        let ext_status = song.ext_integrity_status;
+        let ext_warnings = song.ext_warnings.clone();
+        let notice = if ext_status != IntegrityStatus::Modified && !ext_warnings.is_empty() {
+            format!("{notice} ({})", ext_warnings.join("; "))
+        } else {
+            notice
+        };
         if self.tabs.len() == 1
             && !self.tabs[0].editor.dirty
             && self.tabs[0].editor.file_path.is_none()
@@ -276,6 +314,11 @@ impl RabitApp {
             self.tabs.push(doc);
             self.active_tab = self.tabs.len() - 1;
             self.ensure_active_tab_visible = true;
+        }
+        if ext_status == IntegrityStatus::Modified {
+            self.dialog = ActiveDialog::ExtIntegrityWarning {
+                warning_lines: ext_warnings,
+            };
         }
     }
 
@@ -756,7 +799,54 @@ impl RabitApp {
         };
     }
 
+    fn open_title_comments_dialog(&mut self) {
+        let (meta, sections, bpm_decimal_text, cursor_plain) = {
+            let editor = self.current_editor();
+            let cursor_plain = editor
+                .current_track()
+                .map_or(0, |t| t.track_space_to_plain(editor.cursor.space_idx));
+            let bpm_decimal_text = editor
+                .song
+                .metadata
+                .ext_meta
+                .bpm_decimal
+                .map(|v| format!("{v}"))
+                .unwrap_or_default();
+            (
+                editor.song.metadata.clone(),
+                editor.song.sections.clone(),
+                bpm_decimal_text,
+                cursor_plain,
+            )
+        };
+        self.dialog = ActiveDialog::TitleComments {
+            meta,
+            sections,
+            bpm_decimal_text,
+            new_section_name: String::new(),
+            new_section_space: cursor_plain,
+            new_section_color: String::new(),
+        };
+    }
+
+    fn open_atr_dialog(&mut self) {
+        if self.current_editor().selection.is_none() {
+            self.current_editor_mut().status_notice =
+                Some("Select at least 1 space first to create an Alternate-Time Region.".to_string());
+            return;
+        }
+        self.dialog = ActiveDialog::Atr {
+            mode: AtrMode::Triplet,
+            custom_num: 3,
+            custom_den: 2,
+        };
+    }
+
     fn open_track_effects(&mut self, quick_last: bool) {
+        self.open_track_effects_with_focus(quick_last, TrackEffectFocus::None);
+    }
+
+    fn open_track_effects_with_focus(&mut self, quick_last: bool, initial_focus: TrackEffectFocus) {
         let editor = self.current_editor();
         let ti = editor.cursor.track_idx;
         let sp = editor.cursor.space_idx;
@@ -870,6 +960,47 @@ impl RabitApp {
             }
         }
 
+        let mut en_ext_cc7 = false;
+        let mut ext_cc7_val = 127u8;
+        let mut en_ext_cc11 = false;
+        let mut ext_cc11_val = 127u8;
+        let mut en_ext_title = false;
+        let mut ext_title_val = String::new();
+        let mut en_ext_color = false;
+        let mut ext_color_val = String::new();
+
+        if let Some(tr) = editor.song.tracks.get(ti) {
+            let plain = tr.track_space_to_plain(sp);
+            ext_cc7_val = tr
+                .ext_cc7
+                .range(..=plain)
+                .next_back()
+                .map(|(_, &v)| v.min(127))
+                .or(tr.initial_cc7.map(|v| v.min(127)))
+                .unwrap_or(127);
+            en_ext_cc7 = tr.ext_cc7.contains_key(&plain);
+            ext_cc11_val = tr
+                .ext_cc11
+                .range(..=plain)
+                .next_back()
+                .map(|(_, &v)| v.min(127))
+                .or(tr.initial_cc11.map(|v| v.min(127)))
+                .unwrap_or(127);
+            en_ext_cc11 = tr.ext_cc11.contains_key(&plain);
+            if let Some(t) = tr.ext_titles.get(&plain) {
+                en_ext_title = true;
+                ext_title_val = t.clone();
+            } else if let Some(t) = tr.ext_title.as_deref() {
+                ext_title_val = t.to_string();
+            }
+            if let Some(c) = tr.ext_colors.get(&plain) {
+                en_ext_color = true;
+                ext_color_val = c.clone();
+            } else if let Some(c) = tr.ext_color.as_deref() {
+                ext_color_val = c.to_string();
+            }
+        }
+
         if quick_last
             && !(en_tempo
                 || en_instr
@@ -880,7 +1011,11 @@ impl RabitApp {
                 || en_modulation
                 || en_pan
                 || en_reverb
-                || en_chorus)
+                || en_chorus
+                || en_ext_cc7
+                || en_ext_cc11
+                || en_ext_title
+                || en_ext_color)
         {
             match editor.last_track_fx_id.unwrap_or(track_fx::VOLUME) {
                 track_fx::TEMPO => en_tempo = true,
@@ -893,11 +1028,16 @@ impl RabitApp {
                 track_fx::PAN => en_pan = true,
                 track_fx::REVERB => en_reverb = true,
                 track_fx::CHORUS => en_chorus = true,
+                track_fx::EXT_CC7 => en_ext_cc7 = true,
+                track_fx::EXT_CC11 => en_ext_cc11 = true,
+                track_fx::EXT_TITLE => en_ext_title = true,
+                track_fx::EXT_COLOR => en_ext_color = true,
                 _ => en_volume = true,
             }
         }
 
         self.dialog = ActiveDialog::TrackEffects {
+            initial_focus,
             track_idx: ti,
             space_idx: sp,
             en_tempo,
@@ -924,6 +1064,14 @@ impl RabitApp {
             reverb_val,
             en_chorus,
             chorus_val,
+            en_ext_cc7,
+            ext_cc7_val,
+            en_ext_cc11,
+            ext_cc11_val,
+            en_ext_title,
+            ext_title_val,
+            en_ext_color,
+            ext_color_val,
         };
     }
 
@@ -946,6 +1094,8 @@ impl RabitApp {
             fade_reverb: false,
             fade_chorus: false,
             fade_pitch_bend: false,
+            fade_ext_cc7: false,
+            fade_ext_cc11: false,
             from_val: 0,
             to_val: 127,
             increase_res: false,
@@ -1092,6 +1242,150 @@ impl RabitApp {
         }
     }
 
+    fn try_shift_notes_and_bars(&mut self, dir: isize) {
+        if let Err(msg) = self.current_editor_mut().shift_notes_and_bars(dir) {
+            self.dialog = ActiveDialog::Error(msg);
+        }
+    }
+
+    /// macOS: Command-key shortcuts. Rabit's TabIt-style ones live on Control instead.
+    /// The menu bar handles most of these first; the rest arrive here.
+    #[cfg(target_os = "macos")]
+    fn handle_command_shortcuts(&mut self, ctx: &Context, events: &[Event], shift: bool, alt: bool) {
+        // The menu shortcut is the main Return key, so this is the number pad's Enter.
+        if return_pressed(events) {
+            self.start_play(shift);
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)) {
+            self.step_zoom(1);
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::Minus)) {
+            self.step_zoom(-1);
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::Num0)) {
+            self.set_zoom_pct(100);
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::N)) {
+            self.dialog = ActiveDialog::NewSong {
+                spaces_per_bar: 16,
+                num_bars: 8,
+                tempo: 120,
+            };
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::O)) {
+            self.open_tbt_dialog();
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::S)) {
+            self.save_tbt(shift);
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::W)) {
+            if self.tabs.len() > 1 {
+                self.request_close_tab(self.active_tab);
+            }
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::Tab)) && self.tabs.len() > 1 {
+            if shift {
+                self.active_tab = if self.active_tab == 0 {
+                    self.tabs.len() - 1
+                } else {
+                    self.active_tab - 1
+                };
+            } else {
+                self.active_tab = (self.active_tab + 1) % self.tabs.len();
+            }
+            self.ensure_active_tab_visible = true;
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::Z)) {
+            // Shift+Cmd+Z is Redo.
+            if shift {
+                self.current_editor_mut().redo();
+                return;
+            }
+            self.current_editor_mut().undo();
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::Y)) {
+            self.current_editor_mut().redo();
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::D)) {
+            if shift {
+                self.current_editor_mut().paste_bar_into_next();
+            } else {
+                self.current_editor_mut().duplicate_current_bar();
+            }
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::B)) {
+            self.current_editor_mut().toggle_staff_break();
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::A)) {
+            let ti = self.current_editor().cursor.track_idx;
+            self.open_track_properties(ti);
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::G)) {
+            self.dialog = ActiveDialog::GoToBar { bar: 1 };
+            return;
+        }
+        let pressed_hash = ctx.input(|i| {
+            (i.key_pressed(Key::Num3) && shift)
+                || (i.key_pressed(Key::Quote) && !shift)
+                || (i.key_pressed(Key::Backslash) && !shift)
+        }) || events.iter().any(|ev| matches!(ev, Event::Text(t) if t == "#"));
+        if pressed_hash {
+            self.dialog = ActiveDialog::TimeAtCursor;
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::Backspace)) {
+            self.current_editor_mut()
+                .clear_track_effects_at_cursor_or_selection();
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::Delete)) {
+            self.try_shift_notes(true, -1);
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::Insert)) {
+            self.try_shift_notes(true, 1);
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::ArrowUp)) {
+            self.current_editor_mut().move_note_vertical(-1);
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::ArrowDown)) {
+            self.current_editor_mut().move_note_vertical(1);
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::ArrowLeft)) {
+            if alt {
+                self.try_shift_notes_and_bars(-1);
+            } else {
+                self.try_shift_notes(shift, -1);
+            }
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::ArrowRight)) {
+            if alt {
+                self.try_shift_notes_and_bars(1);
+            } else {
+                self.try_shift_notes(shift, 1);
+            }
+            return;
+        }
+    }
+
     fn handle_global_shortcuts(&mut self, ctx: &Context) {
         let dialog_open = !matches!(self.dialog, ActiveDialog::None);
         if dialog_open {
@@ -1115,6 +1409,7 @@ impl RabitApp {
         let ctrl = mods.ctrl || mods.command;
         let shift = mods.shift;
         let alt = mods.alt;
+        let key_del_or_ins = ctx.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Insert));
 
         let mut want_cut = false;
         let mut want_copy = false;
@@ -1122,9 +1417,9 @@ impl RabitApp {
         let mut wheel_zoom_steps = 0_i32;
         for ev in &events {
             match ev {
-                Event::Cut => want_cut = true,
-                Event::Copy => want_copy = true,
-                Event::Paste(_) => want_paste = true,
+                Event::Cut if !key_del_or_ins => want_cut = true,
+                Event::Copy if !key_del_or_ins => want_copy = true,
+                Event::Paste(_) if !key_del_or_ins => want_paste = true,
                 Event::MouseWheel {
                     delta, modifiers, ..
                 } if modifiers.ctrl || modifiers.command => {
@@ -1173,6 +1468,33 @@ impl RabitApp {
             self.stop_playback_now(true);
             return;
         }
+        if ctx.input(|i| i.key_pressed(Key::F9)) {
+            self.options.rewind_on_stop = !self.options.rewind_on_stop;
+            self.options.save();
+            let msg = if self.options.rewind_on_stop {
+                "Rewind After Stop: On"
+            } else {
+                "Rewind After Stop: Off"
+            };
+            self.current_editor_mut().status_notice = Some(msg.to_string());
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::F11)) {
+            self.toggle_metronome();
+            let msg = if self.options.metronome_enabled {
+                "Metronome: On"
+            } else {
+                "Metronome: Off"
+            };
+            self.current_editor_mut().status_notice = Some(msg.to_string());
+            return;
+        }
+
+        #[cfg(target_os = "macos")]
+        if mods.command {
+            self.handle_command_shortcuts(ctx, &events, shift, alt);
+            return;
+        }
 
         if ctrl {
             if ctx.input(|i| i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)) {
@@ -1185,6 +1507,14 @@ impl RabitApp {
             }
             if ctx.input(|i| i.key_pressed(Key::Num0)) {
                 self.set_zoom_pct(100);
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::Comma)) {
+                self.dialog = ActiveDialog::Options {
+                    tab: OptionsTab::General,
+                    draft: self.options.clone(),
+                    new_theme_name: String::new(),
+                };
                 return;
             }
             if ctx.input(|i| i.key_pressed(Key::N)) {
@@ -1204,9 +1534,7 @@ impl RabitApp {
                 return;
             }
             if ctx.input(|i| i.key_pressed(Key::W)) {
-                if self.tabs.len() > 1 {
-                    self.request_close_tab(self.active_tab);
-                }
+                self.open_atr_dialog();
                 return;
             }
             if ctx.input(|i| i.key_pressed(Key::Tab)) && self.tabs.len() > 1 {
@@ -1223,29 +1551,76 @@ impl RabitApp {
                 return;
             }
             if ctx.input(|i| i.key_pressed(Key::Z)) {
-                // macOS: Shift+Cmd+Z is Redo.
-                #[cfg(target_os = "macos")]
                 if shift {
                     self.current_editor_mut().redo();
-                    return;
-                }
+                } else {
                 self.current_editor_mut().undo();
+                }
                 return;
             }
             if ctx.input(|i| i.key_pressed(Key::Y)) {
                 self.current_editor_mut().redo();
                 return;
             }
-            if ctx.input(|i| i.key_pressed(Key::D)) {
-                if shift {
-                    self.current_editor_mut().paste_bar_into_next();
-                } else {
-                    self.current_editor_mut().duplicate_current_bar();
-                }
+            if ctx.input(|i| i.key_pressed(Key::Q)) {
+                self.open_track_effects_with_focus(false, TrackEffectFocus::Controller);
                 return;
             }
-            if ctx.input(|i| i.key_pressed(Key::B)) {
+            if ctx.input(|i| i.key_pressed(Key::K)) {
                 self.current_editor_mut().toggle_staff_break();
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::E)) {
+                self.current_editor_mut().toggle_open_repeat();
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::R)) {
+                let init_cnt = {
+                    let ed = self.current_editor();
+                    let plain = ed
+                        .current_track()
+                        .map_or(0, |t| t.track_space_to_plain(ed.cursor.space_idx));
+                    ed.song
+                        .bar_lines
+                        .get(&plain)
+                        .filter(|b| b.is_close_repeat && b.repeat_count >= 1)
+                        .map_or(1, |b| b.repeat_count)
+                };
+                self.dialog = ActiveDialog::RepeatClose { count: init_cnt };
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::L)) {
+                self.open_title_comments_dialog();
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::M)) {
+                let bpm = self.current_editor().song.initial_tempo.clamp(30, 500);
+                self.dialog = ActiveDialog::Tempo {
+                    bpm,
+                    apply_initial: true,
+                    last_tap: None,
+                    tap_intervals: Vec::new(),
+                };
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::T)) {
+                self.open_track_effects_with_focus(false, TrackEffectFocus::Tempo);
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::I)) {
+                self.open_track_effects_with_focus(false, TrackEffectFocus::Instrument);
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::H)) {
+                self.open_track_effects_with_focus(false, TrackEffectFocus::Volume);
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::D)) {
+                self.current_editor_mut().toggle_track_stroke(true);
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::U)) {
+                self.current_editor_mut().toggle_track_stroke(false);
                 return;
             }
             if ctx.input(|i| i.key_pressed(Key::A)) {
@@ -1272,11 +1647,19 @@ impl RabitApp {
                 return;
             }
             if ctx.input(|i| i.key_pressed(Key::Delete)) {
+                if shift {
+                    self.try_shift_notes_and_bars(-1);
+                } else {
                 self.try_shift_notes(true, -1);
+                }
                 return;
             }
             if ctx.input(|i| i.key_pressed(Key::Insert)) {
+                if shift {
+                    self.try_shift_notes_and_bars(1);
+                } else {
                 self.try_shift_notes(true, 1);
+                }
                 return;
             }
             if ctx.input(|i| i.key_pressed(Key::ArrowUp)) {
@@ -1288,11 +1671,47 @@ impl RabitApp {
                 return;
             }
             if ctx.input(|i| i.key_pressed(Key::ArrowLeft)) {
-                self.try_shift_notes(shift, -1);
+                let doc = self.current_doc_mut();
+                if alt {
+                    doc.editor.move_cursor_staff_break(-1, shift);
+                } else {
+                    doc.editor.move_cursor_bar(-1, shift);
+                }
+                doc.scroll.scroll_to_cursor = true;
                 return;
             }
             if ctx.input(|i| i.key_pressed(Key::ArrowRight)) {
-                self.try_shift_notes(shift, 1);
+                let doc = self.current_doc_mut();
+                if alt {
+                    doc.editor.move_cursor_staff_break(1, shift);
+                } else {
+                    doc.editor.move_cursor_bar(1, shift);
+                }
+                doc.scroll.scroll_to_cursor = true;
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::PageUp)) {
+                let doc = self.current_doc_mut();
+                doc.editor.move_cursor_track(-1, shift);
+                doc.scroll.scroll_to_cursor = true;
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::PageDown)) {
+                let doc = self.current_doc_mut();
+                doc.editor.move_cursor_track(1, shift);
+                doc.scroll.scroll_to_cursor = true;
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::Home)) {
+                let doc = self.current_doc_mut();
+                doc.editor.move_cursor_song_edge(false, shift);
+                doc.scroll.scroll_to_cursor = true;
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::End)) {
+                let doc = self.current_doc_mut();
+                doc.editor.move_cursor_song_edge(true, shift);
+                doc.scroll.scroll_to_cursor = true;
                 return;
             }
             return;
@@ -1329,38 +1748,56 @@ impl RabitApp {
             self.current_editor_mut().move_cursor_string(1);
             return;
         }
+        // macOS: Page Up/Down and Home/End move along the track, and Return plays it.
+        #[cfg(target_os = "macos")]
+        {
+            let page = ctx.input(|i| {
+                i.key_pressed(Key::PageDown) as isize - i.key_pressed(Key::PageUp) as isize
+            });
+            if page != 0 {
+                let doc = self.current_doc_mut();
+                if alt {
+                    doc.editor.move_cursor_staff_break(page, shift);
+                } else if page > 0
+                    && shift
+                    && doc.editor.selection.is_some()
+                    && !doc.editor.select_all_tracks
+                {
+                    doc.editor.select_all_tracks = true;
+                    doc.editor.status_notice = Some("Selection Mode: All Tracks".to_string());
+                    return;
+                } else {
+                    doc.editor.move_cursor_bar(page, shift);
+                }
+                doc.scroll.scroll_to_cursor = true;
+                return;
+            }
+            let end = ctx.input(|i| i.key_pressed(Key::End));
+            if end || ctx.input(|i| i.key_pressed(Key::Home)) {
+                let doc = self.current_doc_mut();
+                let last = doc
+                    .editor
+                    .current_track()
+                    .map_or(0, |t| t.spaces.len().saturating_sub(1));
+                let (ti, vs) = (doc.editor.cursor.track_idx, doc.editor.cursor.visual_string);
+                doc.editor.set_cursor(ti, if end { last } else { 0 }, vs);
+                doc.scroll.scroll_to_cursor = true;
+                return;
+            }
+            if return_pressed(&events) {
+                self.start_play(true);
+                return;
+            }
+        }
         if ctx.input(|i| i.key_pressed(Key::PageUp)) {
             let doc = self.current_doc_mut();
-            doc.editor.move_cursor_bar(-1, shift);
+            doc.editor.move_cursor_track(-1, shift);
             doc.scroll.scroll_to_cursor = true;
             return;
         }
         if ctx.input(|i| i.key_pressed(Key::PageDown)) {
             let doc = self.current_doc_mut();
-            if shift && doc.editor.selection.is_some() && !doc.editor.select_all_tracks {
-                doc.editor.select_all_tracks = true;
-                doc.editor.status_notice = Some("Selection Mode: All Tracks".to_string());
-            } else {
-                doc.editor.move_cursor_bar(1, shift);
-                doc.scroll.scroll_to_cursor = true;
-            }
-            return;
-        }
-        if ctx.input(|i| i.key_pressed(Key::Home)) {
-            let doc = self.current_doc_mut();
-            doc.editor
-                .set_cursor(doc.editor.cursor.track_idx, 0, doc.editor.cursor.visual_string);
-            doc.scroll.scroll_to_cursor = true;
-            return;
-        }
-        if ctx.input(|i| i.key_pressed(Key::End)) {
-            let doc = self.current_doc_mut();
-            let last = doc
-                .editor
-                .current_track()
-                .map_or(0, |t| t.spaces.len().saturating_sub(1));
-            doc.editor
-                .set_cursor(doc.editor.cursor.track_idx, last, doc.editor.cursor.visual_string);
+            doc.editor.move_cursor_track(1, shift);
             doc.scroll.scroll_to_cursor = true;
             return;
         }
@@ -1466,8 +1903,14 @@ impl RabitApp {
     // macOS uses the native menu bar and mac_menu's strip instead.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     fn render_menus(&mut self, ui: &mut egui::Ui, ctx: &Context) {
+        let mod_key = if cfg!(target_os = "macos") {
+            "Cmd"
+        } else {
+            "Ctrl"
+        };
+
         ui.menu_button("File", |ui| {
-            if ui.button("New Song... (Ctrl+N)").clicked() {
+            if ui.button(format!("New Song... ({mod_key}+N)")).clicked() {
                 self.dialog = ActiveDialog::NewSong {
                     spaces_per_bar: 16,
                     num_bars: 8,
@@ -1475,7 +1918,7 @@ impl RabitApp {
                 };
                 ui.close_menu();
             }
-            if ui.button("Open .tbt... (Ctrl+O)").clicked() {
+            if ui.button(format!("Open .tbt... ({mod_key}+O)")).clicked() {
                 self.open_tbt_dialog();
                 ui.close_menu();
             }
@@ -1489,11 +1932,11 @@ impl RabitApp {
                     ui.close_menu();
                 }
             });
-            if ui.button("Save .tbt (Ctrl+S)").clicked() {
+            if ui.button(format!("Save .tbt ({mod_key}+S)")).clicked() {
                 self.save_tbt(false);
                 ui.close_menu();
             }
-            if ui.button("Save As .tbt... (Ctrl+Shift+S)").clicked() {
+            if ui.button(format!("Save As .tbt... ({mod_key}+Shift+S)")).clicked() {
                 self.save_tbt(true);
                 ui.close_menu();
             }
@@ -1552,7 +1995,7 @@ impl RabitApp {
                 ui.close_menu();
             }
             ui.separator();
-            if ui.button("Options...").clicked() {
+            if ui.button(format!("Options... ({mod_key}+,)")).clicked() {
                 self.dialog = ActiveDialog::Options {
                     tab: OptionsTab::General,
                     draft: self.options.clone(),
@@ -1561,7 +2004,12 @@ impl RabitApp {
                 ui.close_menu();
             }
             ui.separator();
-            if ui.button("Quit").clicked() {
+            let quit_label = if cfg!(target_os = "macos") {
+                "Quit (Cmd+Q)"
+            } else {
+                "Quit"
+            };
+            if ui.button(quit_label).clicked() {
                 self.request_exit(ctx);
                 ui.close_menu();
             }
@@ -1570,15 +2018,20 @@ impl RabitApp {
         ui.menu_button("Edit", |ui| {
             let can_undo = !self.current_editor().undo_stack.is_empty();
             if ui
-                .add_enabled(can_undo, egui::Button::new("Undo (Ctrl+Z)"))
+                .add_enabled(can_undo, egui::Button::new(format!("Undo ({mod_key}+Z)")))
                 .clicked()
             {
                 self.current_editor_mut().undo();
                 ui.close_menu();
             }
             let can_redo = !self.current_editor().redo_stack.is_empty();
+            let redo_lbl = if cfg!(target_os = "macos") {
+                "Redo (Cmd+Shift+Z)"
+            } else {
+                "Redo (Ctrl+Y)"
+            };
             if ui
-                .add_enabled(can_redo, egui::Button::new("Redo (Ctrl+Y)"))
+                .add_enabled(can_redo, egui::Button::new(redo_lbl))
                 .clicked()
             {
                 self.current_editor_mut().redo();
@@ -1590,7 +2043,7 @@ impl RabitApp {
             if ui
                 .add_enabled(
                     can_sel_all,
-                    egui::Button::new("Select All Tracks (Shift+PgDn)"),
+                    egui::Button::new("Select All Tracks (Shift+PgUp/PgDn)"),
                 )
                 .clicked()
             {
@@ -1601,14 +2054,14 @@ impl RabitApp {
             }
             let can_copy = self.current_editor().has_copyable_content();
             if ui
-                .add_enabled(can_copy, egui::Button::new("Cut (Ctrl+X)"))
+                .add_enabled(can_copy, egui::Button::new(format!("Cut ({mod_key}+X)")))
                 .clicked()
             {
                 self.current_editor_mut().copy(true);
                 ui.close_menu();
             }
             if ui
-                .add_enabled(can_copy, egui::Button::new("Copy (Ctrl+C)"))
+                .add_enabled(can_copy, egui::Button::new(format!("Copy ({mod_key}+C)")))
                 .clicked()
             {
                 self.current_editor_mut().copy(false);
@@ -1616,7 +2069,7 @@ impl RabitApp {
             }
             let can_paste = self.current_editor().has_valid_clipboard();
             if ui
-                .add_enabled(can_paste, egui::Button::new("Paste (Ctrl+V)"))
+                .add_enabled(can_paste, egui::Button::new(format!("Paste ({mod_key}+V)")))
                 .clicked()
             {
                 self.trigger_paste();
@@ -1627,7 +2080,10 @@ impl RabitApp {
                 self.current_editor_mut().clear_at_cursor_or_selection(false);
                 ui.close_menu();
             }
-            if ui.button("Clear Track Effects (Ctrl+BkSp)").clicked() {
+            if ui
+                .button(format!("Clear Track Effects ({mod_key}+BkSp)"))
+                .clicked()
+            {
                 self.current_editor_mut()
                     .clear_track_effects_at_cursor_or_selection();
                 ui.close_menu();
@@ -1655,11 +2111,17 @@ impl RabitApp {
                     ui.close_menu();
                 }
                 ui.separator();
-                if ui.button("Shift Notes Left on All Tracks (Ctrl+Del)").clicked() {
+                if ui
+                    .button(format!("Shift Notes Left on All Tracks ({mod_key}+Del)"))
+                    .clicked()
+                {
                     self.try_shift_notes(true, -1);
                     ui.close_menu();
                 }
-                if ui.button("Shift Notes Right on All Tracks (Ctrl+Ins)").clicked() {
+                if ui
+                    .button(format!("Shift Notes Right on All Tracks ({mod_key}+Ins)"))
+                    .clicked()
+                {
                     self.try_shift_notes(true, 1);
                     ui.close_menu();
                 }
@@ -1672,24 +2134,31 @@ impl RabitApp {
                     self.current_editor_mut().shift_bar_lines(1);
                     ui.close_menu();
                 }
+                ui.separator();
+                if ui
+                    .button(format!("Shift Notes & Bar Lines Left ({mod_key}+Shift+Del)"))
+                    .clicked()
+                {
+                    self.try_shift_notes_and_bars(-1);
+                    ui.close_menu();
+                }
+                if ui
+                    .button(format!("Shift Notes & Bar Lines Right ({mod_key}+Shift+Ins)"))
+                    .clicked()
+                {
+                    self.try_shift_notes_and_bars(1);
+                    ui.close_menu();
+                }
             });
-            if ui.button("Move Note Up (Ctrl+Up)").clicked() {
+            if ui.button(format!("Move Note Up ({mod_key}+Up)")).clicked() {
                 self.current_editor_mut().move_note_vertical(-1);
                 ui.close_menu();
             }
-            if ui.button("Move Note Down (Ctrl+Down)").clicked() {
+            if ui.button(format!("Move Note Down ({mod_key}+Down)")).clicked() {
                 self.current_editor_mut().move_note_vertical(1);
                 ui.close_menu();
             }
             ui.separator();
-            if ui.button("Duplicate Current Bar (Ctrl+D)").clicked() {
-                self.current_editor_mut().duplicate_current_bar();
-                ui.close_menu();
-            }
-            if ui.button("Copy Bar Into Next Bar (Ctrl+Shift+D)").clicked() {
-                self.current_editor_mut().paste_bar_into_next();
-                ui.close_menu();
-            }
             if ui.button("Insert Chord / Scale Helper...").clicked() {
                 let start_vs = self.current_editor().cursor.visual_string.max(0) as usize;
                 self.dialog = ActiveDialog::ChordScaleHelper {
@@ -1703,19 +2172,18 @@ impl RabitApp {
                 ui.close_menu();
             }
             ui.separator();
-            if ui.button("Go to Bar... (Ctrl+G)").clicked() {
+            if ui.button(format!("Go to Bar... ({mod_key}+G)")).clicked() {
                 self.dialog = ActiveDialog::GoToBar { bar: 1 };
                 ui.close_menu();
             }
         });
 
         ui.menu_button("Song", |ui| {
-            if ui.button("Title & Comments...").clicked() {
-                self.dialog =
-                    ActiveDialog::TitleComments(self.current_editor().song.metadata.clone());
+            if ui.button(format!("Title & Comments... ({mod_key}+L)")).clicked() {
+                self.open_title_comments_dialog();
                 ui.close_menu();
             }
-            if ui.button("Tempo & Tap Tempo...").clicked() {
+            if ui.button(format!("Tempo & Tap Tempo... ({mod_key}+M)")).clicked() {
                 self.dialog = ActiveDialog::Tempo {
                     bpm: self.current_editor().song.initial_tempo.clamp(30, 500),
                     apply_initial: true,
@@ -1737,19 +2205,39 @@ impl RabitApp {
                 self.dialog = ActiveDialog::RecreateBarLines { spaces_per_bar: 16 };
                 ui.close_menu();
             }
-            if ui.button("Toggle Bar Line at Cursor (|)").clicked() {
+            let can_rm_atr = self.current_editor().can_remove_atr();
+            if ui
+                .add_enabled(can_rm_atr, egui::Button::new("Remove Alternate-Time Region"))
+                .on_disabled_hover_text("Place cursor inside or select an Alternate-Time Region")
+                .clicked()
+            {
+                if let Err(msg) = self.current_editor_mut().remove_atr() {
+                    self.dialog = ActiveDialog::Error(msg);
+                }
+                ui.close_menu();
+            }
+            ui.separator();
+            if ui.button(format!("Time at Cursor... ({mod_key}+#)")).clicked() {
+                self.dialog = ActiveDialog::TimeAtCursor;
+                ui.close_menu();
+            }
+        });
+
+        ui.menu_button("Create", |ui| {
+            if ui.button("Bar Line (|)").clicked() {
                 self.current_editor_mut().toggle_barline_at_cursor();
                 ui.close_menu();
             }
-            if ui.button("Toggle Double Bar / Staff Break (Ctrl+B)").clicked() {
+            ui.separator();
+            if ui.button(format!("Staff Break ({mod_key}+K)")).clicked() {
                 self.current_editor_mut().toggle_staff_break();
                 ui.close_menu();
             }
-            if ui.button("Toggle Open Repeat ([)").clicked() {
+            if ui.button(format!("Repeat Open ({mod_key}+E)")).clicked() {
                 self.current_editor_mut().toggle_open_repeat();
                 ui.close_menu();
             }
-            if ui.button("Repeat Close (])...").clicked() {
+            if ui.button(format!("Repeat Close... ({mod_key}+R)")).clicked() {
                 let init_cnt = {
                     let ed = self.current_editor();
                     let plain = ed
@@ -1764,42 +2252,101 @@ impl RabitApp {
                 self.dialog = ActiveDialog::RepeatClose { count: init_cnt };
                 ui.close_menu();
             }
+            ui.separator();
+            if ui.button("Muted String (X)").clicked() {
+                if self
+                    .current_editor_mut()
+                    .enter_muted_or_stopped(MUTED_STRING)
+                {
+                    let doc = &self.tabs[self.active_tab];
+                    self.midi.preview_space(
+                        &doc.editor.song,
+                        doc.editor.cursor.track_idx,
+                        doc.editor.cursor.space_idx,
+                        doc.editor.play_while_editing,
+                        &self.options,
+                    );
+                }
+                ui.close_menu();
+            }
+            if ui.button("Stop String (*)").clicked() {
+                self.current_editor_mut()
+                    .enter_muted_or_stopped(STOPPED_STRING);
+                ui.close_menu();
+            }
+            ui.menu_button("Effect", |ui| {
+                for eff in STRING_EFFECTS {
+                    let key_disp = if eff.symbol.is_ascii_alphabetic() {
+                        eff.symbol.to_ascii_uppercase()
+                    } else {
+                        eff.symbol
+                    };
+                    if ui.button(format!("{} ({key_disp})", eff.label)).clicked() {
+                        self.current_editor_mut().toggle_string_effect(eff.code);
+                        ui.close_menu();
+                    }
+                }
+            });
+            ui.separator();
+            if ui.button("Track Effects... (F)").clicked() {
+                self.open_track_effects(false);
+                ui.close_menu();
+            }
+            ui.menu_button("Specific Track Effect", |ui| {
+                if ui.button(format!("Tempo Change... ({mod_key}+T)")).clicked() {
+                    self.open_track_effects_with_focus(false, TrackEffectFocus::Tempo);
+                    ui.close_menu();
+                }
+                if ui
+                    .button(format!("Instrument Change... ({mod_key}+I)"))
+                    .clicked()
+                {
+                    self.open_track_effects_with_focus(false, TrackEffectFocus::Instrument);
+                    ui.close_menu();
+                }
+                if ui
+                    .button(format!("Volume (Velocity) Change... ({mod_key}+H)"))
+                    .clicked()
+                {
+                    self.open_track_effects_with_focus(false, TrackEffectFocus::Volume);
+                    ui.close_menu();
+                }
+                let ctrl_lbl = if cfg!(target_os = "macos") {
+                    "Controller Change...".to_string()
+                } else {
+                    format!("Controller Change... ({mod_key}+Q)")
+                };
+                if ui.button(ctrl_lbl).clicked() {
+                    self.open_track_effects_with_focus(false, TrackEffectFocus::Controller);
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui.button(format!("Stroke Down ({mod_key}+D)")).clicked() {
+                    self.current_editor_mut().toggle_track_stroke(true);
+                    ui.close_menu();
+                }
+                if ui.button(format!("Stroke Up ({mod_key}+U)")).clicked() {
+                    self.current_editor_mut().toggle_track_stroke(false);
+                    ui.close_menu();
+                }
+            });
+            ui.separator();
             let has_selection = self.current_editor().selection.is_some();
             if ui
                 .add_enabled(
                     has_selection,
-                    egui::Button::new("Create Alternate-Time Region..."),
+                    egui::Button::new(format!("Alternate-Time Region... ({mod_key}+W)")),
                 )
                 .on_disabled_hover_text("Select at least 1 space first")
                 .clicked()
             {
-                self.dialog = ActiveDialog::Atr {
-                    mode: AtrMode::Triplet,
-                    custom_num: 3,
-                    custom_den: 2,
-                };
-                ui.close_menu();
-            }
-            let can_rm_atr = self.current_editor().can_remove_atr();
-            if ui
-                .add_enabled(can_rm_atr, egui::Button::new("Remove Alternate-Time Region"))
-                .on_disabled_hover_text("Place cursor inside or select an Alternate-Time Region")
-                .clicked()
-            {
-                if let Err(msg) = self.current_editor_mut().remove_atr() {
-                    self.dialog = ActiveDialog::Error(msg);
-                }
-                ui.close_menu();
-            }
-            ui.separator();
-            if ui.button("Time at Cursor... (Ctrl+#)").clicked() {
-                self.dialog = ActiveDialog::TimeAtCursor;
+                self.open_atr_dialog();
                 ui.close_menu();
             }
         });
 
         ui.menu_button("Track", |ui| {
-            if ui.button("Track Properties... (Ctrl+A)").clicked() {
+            if ui.button(format!("Track Properties... ({mod_key}+A)")).clicked() {
                 let ti = self.current_editor().cursor.track_idx;
                 self.open_track_properties(ti);
                 ui.close_menu();
@@ -2542,11 +3089,29 @@ impl eframe::App for RabitApp {
 
         #[cfg(not(target_os = "macos"))]
         {
-            // Studio Toolbar (compact icon-only or labeled when enabled in General options)
+        // Studio Toolbar (Original TabIt or Modern Rabit)
+        if self.options.modern_toolbar != self.last_modern_toolbar {
+            ctx.memory_mut(|mem| mem.close_popup());
+            self.last_modern_toolbar = self.options.modern_toolbar;
+        }
             let show_labels = self.options.display_toolbar_labels;
             let btn_h = if show_labels { 38.0 } else { 24.0 };
             let lbl_opt = |s: &'static str| show_labels.then_some(s);
             let accent_fg = ThemeColors::contrast_fg(colors.accent);
+        if self.options.modern_toolbar {
+            self.render_modern_toolbar(
+                ctx,
+                &playback,
+                bg_chrome,
+                surface,
+                border_c,
+                accent_c,
+                accent_fg,
+                text_fg,
+                icon_fg,
+                disabled_fg,
+            );
+        } else {
             egui::TopBottomPanel::top("rabit_toolbar")
                 .frame(
                     egui::Frame::new()
@@ -2656,7 +3221,11 @@ impl eframe::App for RabitApp {
                             accent_c,
                             border_c,
                             text_fg,
-                            "Title & Comments...",
+                        if cfg!(target_os = "macos") {
+                            "Title & Comments... (Cmd+L)"
+                        } else {
+                            "Title & Comments... (Ctrl+L)"
+                        },
                             |p, rect, _| {
                                 p.text(
                                     rect.center(),
@@ -2669,8 +3238,7 @@ impl eframe::App for RabitApp {
                         )
                         .clicked()
                         {
-                            self.dialog =
-                                ActiveDialog::TitleComments(self.current_editor().song.metadata.clone());
+                        self.open_title_comments_dialog();
                         }
 
                         ui.separator();
@@ -3064,9 +3632,9 @@ impl eframe::App for RabitApp {
 
                         let metro_on = self.options.metronome_enabled;
                         let metro_tip = if metro_on {
-                            "Metronome: On (click to mute)"
+                        "Metronome: On (F11 to toggle)"
                         } else {
-                            "Metronome: Off (click to enable)"
+                        "Metronome: Off (F11 to toggle)"
                         };
                         if toolbar_icon_btn(
                             ui,
@@ -3097,9 +3665,9 @@ impl eframe::App for RabitApp {
 
                         let rewind_on = self.options.rewind_on_stop;
                         let rewind_tip = if rewind_on {
-                            "Rewind on Stop: On (cursor returns to playback start)"
+                        "Rewind on Stop: On (F9 to toggle)"
                         } else {
-                            "Rewind on Stop: Off (cursor stays at stopped position)"
+                        "Rewind on Stop: Off (F9 to toggle)"
                         };
                         if toolbar_icon_btn(
                             ui,
@@ -3164,6 +3732,7 @@ impl eframe::App for RabitApp {
                         }
                     });
                 });
+            }
         }
         // macOS: Logic Pro-style control bar.
         #[cfg(target_os = "macos")]
@@ -3329,8 +3898,7 @@ impl eframe::App for RabitApp {
                         )
                         .clicked()
                         {
-                            self.dialog =
-                                ActiveDialog::TitleComments(self.current_editor().song.metadata.clone());
+                            self.open_title_comments_dialog();
                         }
 
 
@@ -3604,10 +4172,17 @@ impl eframe::App for RabitApp {
                             ed.song
                                 .bar_number_for_plain((exact_plain + 1e-6).floor() as usize)
                         };
+                        // Songs can start on a decimal tempo; later tempo changes are whole numbers.
+                        let at_start = !active_is_playing && self.current_editor().cursor.space_idx == 0;
+                        let lcd_bpm = fmt_bpm_display(if self.toolbar_show_initial_tempo || at_start {
+                            self.current_editor().song.effective_initial_bpm()
+                        } else {
+                            f64::from(disp_bpm)
+                        });
                         let tempo_resp = lcd_display(
                             ui,
                             lcd_bar,
-                            disp_bpm,
+                            &lcd_bpm,
                             self.toolbar_show_initial_tempo,
                             &tempo_tip,
                             btn_h,
@@ -3855,6 +4430,7 @@ impl eframe::App for RabitApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
+                    let mut open_song_info = false;
                     let mut open_time_dialog = false;
                     let (cur_time_ms, dur_time_ms, _) = self.cached_cursor_timing();
                     let ed = self.current_editor();
@@ -3932,9 +4508,108 @@ impl eframe::App for RabitApp {
                             ),
                         );
                     }
-                    if let Some(msg) = &ed.status_notice {
+
+                    let song_info_summary = ed.song.status_info_summary();
+                    let notice_text = ed.status_notice.clone();
+                    let tab_id = self.current_doc().id;
+
+                    let mut notice_display: Option<(String, f32)> = None;
+                    let mut clear_expired_notice = false;
+                    if let Some(msg) = notice_text {
+                        let need_reset = match &self.status_notice_cache {
+                            Some((cached, _)) => cached != &msg,
+                            None => true,
+                        };
+                        if need_reset {
+                            self.status_notice_cache = Some((msg.clone(), Instant::now()));
+                    }
+                        if let Some((_, started)) = &self.status_notice_cache {
+                            let elapsed = started.elapsed().as_secs_f32();
+                            if elapsed >= 5.0 {
+                                clear_expired_notice = true;
+                            } else {
+                                let alpha = if elapsed < 4.2 {
+                                    1.0
+                                } else {
+                                    ((5.0 - elapsed) / 0.8).clamp(0.0, 1.0)
+                                };
+                                notice_display = Some((msg, alpha));
+                                if elapsed >= 4.1 {
+                                    ctx.request_repaint();
+                                } else {
+                                    ctx.request_repaint_after(Duration::from_millis(120));
+                                }
+                            }
+                        }
+                    } else {
+                        self.status_notice_cache = None;
+                    }
+
+                    if clear_expired_notice {
+                        self.current_editor_mut().status_notice = None;
+                        self.status_notice_cache = None;
+                    }
+
+                    let show_song_info =
+                        notice_display.is_none() && song_info_summary.is_some();
+                    let info_alpha = ctx.animate_bool_with_time(
+                        egui::Id::new(("status_song_info_fade", tab_id)),
+                        show_song_info,
+                        0.35,
+                    );
+                    if show_song_info && info_alpha < 0.99 {
+                        ctx.request_repaint();
+                    }
+
+                    if let Some((msg, alpha)) = notice_display {
                         ui.separator();
-                        ui.weak(msg);
+                        let a_u8 = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+                        let col = Color32::from_rgba_unmultiplied(
+                            title_muted.r(),
+                            title_muted.g(),
+                            title_muted.b(),
+                            a_u8,
+                        );
+                        ui.label(egui::RichText::new(msg).size(11.5).color(col));
+                    } else if let Some(summary) = song_info_summary {
+                        if info_alpha > 0.02 {
+                            ui.separator();
+                            let a_u8 = (info_alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+                            let info_resp_id = ui.make_persistent_id(("status_song_info", tab_id));
+                            let was_hovered = ui.ctx().memory(|m| {
+                                m.data
+                                    .get_temp::<bool>(info_resp_id)
+                                    .unwrap_or(false)
+                            });
+                            let base_col = if was_hovered { accent_c } else { title_muted };
+                            let col = Color32::from_rgba_unmultiplied(
+                                base_col.r(),
+                                base_col.g(),
+                                base_col.b(),
+                                a_u8,
+                            );
+                            let tip_mod = if cfg!(target_os = "macos") { "⌃" } else { "Ctrl+" };
+                            let info_resp = ui
+                                .add(
+                                    egui::Label::new(
+                                        egui::RichText::new(summary).size(11.5).color(col),
+                                    )
+                                    .sense(Sense::click()),
+                                )
+                                .on_hover_text(format!(
+                                    "Click to edit Title & Comments ({tip_mod}L)"
+                                ));
+                            ui.ctx().memory_mut(|m| {
+                                m.data.insert_temp(info_resp_id, info_resp.hovered());
+                            });
+                            if info_resp.clicked() {
+                                open_song_info = true;
+                            }
+                        }
+                    }
+
+                    if open_song_info {
+                        self.open_title_comments_dialog();
                     }
                     if open_time_dialog {
                         self.dialog = ActiveDialog::TimeAtCursor;
@@ -4251,6 +4926,877 @@ fn handle_borderless_window_resize(ctx: &Context, is_maximized: bool) {
             ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(resize_dir));
         }
     }
+}
+
+impl RabitApp {
+    #[cfg(not(target_os = "macos"))]
+    #[allow(clippy::too_many_arguments)]
+    fn render_modern_toolbar(
+        &mut self,
+        ctx: &Context,
+        playback: &PlaybackShared,
+        bg_chrome: Color32,
+        surface: Color32,
+        border_c: Color32,
+        accent_c: Color32,
+        accent_fg: Color32,
+        text_fg: Color32,
+        icon_fg: Color32,
+        disabled_fg: Color32,
+    ) {
+        let active_is_playing =
+            playback.is_playing && Some(self.current_doc().id) == self.playback_tab_id;
+        let play_all_active = active_is_playing && self.playback_mode_all == Some(true);
+        let play_track_active = active_is_playing && self.playback_mode_all == Some(false);
+
+        let (cursor_time_ms, dur_time_ms, cursor_bpm) = self.cached_cursor_timing();
+        let (disp_bar, cur_time_ms, cur_bpm_f64) = if active_is_playing {
+            let live_ms = self.cached_playback_time_ms(playback.current_plain_space);
+            (
+                playback.current_bar.max(1),
+                live_ms,
+                f64::from(playback.current_bpm.clamp(30, 500)),
+            )
+        } else {
+            let ed = self.current_editor();
+            let exact_plain = ed
+                .current_track()
+                .map_or(0.0, |t| t.track_space_to_plain_exact(ed.cursor.space_idx));
+            let plain = (exact_plain + 1e-6).floor() as usize;
+            let bar = ed.song.bar_number_for_plain(plain);
+            let bpm_val = if plain == 0 {
+                ed.song.effective_initial_bpm()
+            } else {
+                f64::from(cursor_bpm.clamp(30, 500))
+            };
+            (bar, cursor_time_ms, bpm_val)
+        };
+        let init_bpm_f64 = self.current_editor().song.effective_initial_bpm();
+        let disp_bpm_f64 = if self.toolbar_show_initial_tempo {
+            init_bpm_f64
+        } else {
+            cur_bpm_f64
+        };
+        let disp_bpm_u16 = disp_bpm_f64.round().clamp(30.0, 500.0) as u16;
+        let can_copy = self.current_editor().has_copyable_content();
+        let can_paste = self.current_editor().has_valid_clipboard();
+        let can_undo = !self.current_editor().undo_stack.is_empty();
+        let can_redo = !self.current_editor().redo_stack.is_empty();
+        let preview_mode = self.current_editor().play_while_editing;
+        let play_repeats = !self.current_editor().ignore_repeats_on_playback;
+        let rewind_on = self.options.rewind_on_stop;
+        let metro_on = self.options.metronome_enabled;
+        let show_initial = self.toolbar_show_initial_tempo;
+
+        let bar_h = 54.0_f32;
+        let btn_w = 36.0_f32;
+        let btn_gap = 2.0_f32;
+        let sep_w = 13.0_f32;
+        let file_w = 3.0 * btn_w + 2.0 * btn_gap;
+        let clip_w = 3.0 * btn_w + 2.0 * btn_gap;
+        let hist_w = 2.0 * btn_w + btn_gap;
+        let info_w = btn_w;
+        let full_left_w = file_w + sep_w + clip_w + sep_w + hist_w + sep_w + info_w;
+        let no_clip_left_w = file_w + sep_w + hist_w + sep_w + info_w;
+        let min_left_w = hist_w + sep_w + info_w;
+
+        let center_w = 46.0 + 10.0 + 48.0 + 8.0 + 36.0 + 8.0 + 36.0 + 10.0 + 84.0;
+        let time_zone_w = 176.0_f32;
+        let right_pill_w = time_zone_w + 92.0;
+        let right_w = right_pill_w + 8.0 + 36.0;
+        let min_gap = 14.0_f32;
+
+        egui::TopBottomPanel::top("rabit_toolbar")
+            .frame(
+                egui::Frame::new()
+                    .fill(bg_chrome)
+                    .stroke(Stroke::new(1.0_f32, border_c))
+                    .inner_margin(egui::Margin::symmetric(10, 4)),
+            )
+            .show(ctx, |ui| {
+                let avail_w = ui.available_width().max(center_w);
+                let (row_rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, bar_h), Sense::hover());
+                let painter = ui.painter().clone();
+
+                // Sacrifice order on narrow windows: Cut/Copy/Paste first, then New/Open/Save.
+                let show_clip = full_left_w + min_gap + center_w + min_gap + right_w <= avail_w;
+                let show_file =
+                    show_clip || no_clip_left_w + min_gap + center_w + min_gap + right_w <= avail_w;
+                let show_left_min =
+                    show_file || min_left_w + min_gap + center_w + min_gap + right_w <= avail_w;
+                let left_w = if show_clip {
+                    full_left_w
+                } else if show_file {
+                    no_clip_left_w
+                } else if show_left_min {
+                    min_left_w
+                } else {
+                    0.0
+                };
+
+                let right_x = (row_rect.right() - right_w).max(row_rect.left());
+                let left_end = row_rect.left() + left_w;
+                let ideal_center_x = row_rect.center().x - center_w * 0.5;
+                let min_center_x = left_end + if show_left_min { min_gap } else { 0.0 };
+                let max_center_x = (right_x - center_w - min_gap).max(min_center_x);
+                let center_x = ideal_center_x.clamp(min_center_x, max_center_x);
+
+                // Smooth hover-fade labels for the left icon cluster (fixed slot size, zero jitter).
+                let left_zone = Rect::from_min_max(
+                    row_rect.left_top(),
+                    Pos2::new(left_end, row_rect.bottom()),
+                );
+                let left_hovered = show_left_min
+                    && ctx
+                        .pointer_hover_pos()
+                        .is_some_and(|p| left_zone.contains(p));
+                let label_t = ctx.animate_bool_with_time(
+                    ui.make_persistent_id("modern_tb_left_labels"),
+                    left_hovered,
+                    0.16,
+                );
+
+                let draw_sep = |x: f32| {
+                    let sx = x + sep_w * 0.5;
+                    painter.line_segment(
+                        [
+                            Pos2::new(sx, row_rect.top() + 14.0),
+                            Pos2::new(sx, row_rect.bottom() - 14.0),
+                        ],
+                        Stroke::new(1.0_f32, border_c),
+                    );
+                };
+
+                let mut lx = row_rect.left();
+                let open_tint = Color32::from_rgb(0xEB, 0xE6, 0xA9);
+                let save_tint = Color32::from_rgb(0x54, 0x54, 0xE9);
+
+                // --- Left Group ---
+                if show_file {
+                    let r_new = Rect::from_min_size(Pos2::new(lx, row_rect.top()), Vec2::new(btn_w, bar_h));
+                    if modern_tb_icon_btn(
+                        ui,
+                        r_new,
+                        "new",
+                        "New",
+                        label_t,
+                        true,
+                        surface,
+                        text_fg,
+                        disabled_fg,
+                        "New Song (Ctrl+N)",
+                        |p, c, _| {
+                            p.text(c, Align2::CENTER_CENTER, icon::FILE_PLUS, FontId::proportional(18.0), icon_fg);
+                        },
+                    )
+                    .clicked()
+                    {
+                        self.dialog = ActiveDialog::NewSong {
+                            spaces_per_bar: 16,
+                            num_bars: 8,
+                            tempo: 120,
+                        };
+                    }
+                    lx += btn_w + btn_gap;
+
+                    let r_open = Rect::from_min_size(Pos2::new(lx, row_rect.top()), Vec2::new(btn_w, bar_h));
+                    if modern_tb_icon_btn(
+                        ui,
+                        r_open,
+                        "open",
+                        "Open",
+                        label_t,
+                        true,
+                        surface,
+                        text_fg,
+                        disabled_fg,
+                        "Open .tbt (Ctrl+O)",
+                        |p, c, _| {
+                            paint_duotone_icon(p, c, icon::FOLDER_OPEN, 18.0, open_tint, true);
+                        },
+                    )
+                    .clicked()
+                    {
+                        self.open_tbt_dialog();
+                    }
+                    lx += btn_w + btn_gap;
+
+                    let r_save = Rect::from_min_size(Pos2::new(lx, row_rect.top()), Vec2::new(btn_w, bar_h));
+                    if modern_tb_icon_btn(
+                        ui,
+                        r_save,
+                        "save",
+                        "Save",
+                        label_t,
+                        true,
+                        surface,
+                        text_fg,
+                        disabled_fg,
+                        "Save .tbt (Ctrl+S)",
+                        |p, c, _| {
+                            paint_duotone_icon(p, c, icon::FLOPPY_DISK, 18.0, save_tint, false);
+                        },
+                    )
+                    .clicked()
+                    {
+                        self.save_tbt(false);
+                    }
+                    lx += btn_w;
+                    draw_sep(lx);
+                    lx += sep_w;
+                }
+
+                if show_clip {
+                    let r_cut = Rect::from_min_size(Pos2::new(lx, row_rect.top()), Vec2::new(btn_w, bar_h));
+                    if modern_tb_icon_btn(
+                        ui,
+                        r_cut,
+                        "cut",
+                        "Cut",
+                        label_t,
+                        can_copy,
+                        surface,
+                        text_fg,
+                        disabled_fg,
+                        "Cut (Ctrl+X)",
+                        |p, c, en| {
+                            p.text(
+                                c,
+                                Align2::CENTER_CENTER,
+                                icon::SCISSORS,
+                                FontId::proportional(18.0),
+                                if en { icon_fg } else { disabled_fg },
+                            );
+                        },
+                    )
+                    .clicked()
+                    {
+                        self.current_editor_mut().copy(true);
+                    }
+                    lx += btn_w + btn_gap;
+
+                    let r_copy = Rect::from_min_size(Pos2::new(lx, row_rect.top()), Vec2::new(btn_w, bar_h));
+                    if modern_tb_icon_btn(
+                        ui,
+                        r_copy,
+                        "copy",
+                        "Copy",
+                        label_t,
+                        can_copy,
+                        surface,
+                        text_fg,
+                        disabled_fg,
+                        "Copy (Ctrl+C)",
+                        |p, c, en| {
+                            p.text(
+                                c,
+                                Align2::CENTER_CENTER,
+                                icon::COPY,
+                                FontId::proportional(18.0),
+                                if en { icon_fg } else { disabled_fg },
+                            );
+                        },
+                    )
+                    .clicked()
+                    {
+                        self.current_editor_mut().copy(false);
+                    }
+                    lx += btn_w + btn_gap;
+
+                    let r_paste = Rect::from_min_size(Pos2::new(lx, row_rect.top()), Vec2::new(btn_w, bar_h));
+                    if modern_tb_icon_btn(
+                        ui,
+                        r_paste,
+                        "paste",
+                        "Paste",
+                        label_t,
+                        can_paste,
+                        surface,
+                        text_fg,
+                        disabled_fg,
+                        "Paste (Ctrl+V)",
+                        |p, c, en| {
+                            p.text(
+                                c,
+                                Align2::CENTER_CENTER,
+                                icon::CLIPBOARD,
+                                FontId::proportional(18.0),
+                                if en { icon_fg } else { disabled_fg },
+                            );
+                        },
+                    )
+                    .clicked()
+                    {
+                        self.trigger_paste();
+                    }
+                    lx += btn_w;
+                    draw_sep(lx);
+                    lx += sep_w;
+                }
+
+                if show_left_min {
+                    let r_undo = Rect::from_min_size(Pos2::new(lx, row_rect.top()), Vec2::new(btn_w, bar_h));
+                    if modern_tb_icon_btn(
+                        ui,
+                        r_undo,
+                        "undo",
+                        "Undo",
+                        label_t,
+                        can_undo,
+                        surface,
+                        text_fg,
+                        disabled_fg,
+                        "Undo (Ctrl+Z)",
+                        |p, c, en| {
+                            p.text(
+                                c,
+                                Align2::CENTER_CENTER,
+                                icon::ARROW_COUNTER_CLOCKWISE,
+                                FontId::proportional(18.0),
+                                if en { icon_fg } else { disabled_fg },
+                            );
+                        },
+                    )
+                    .clicked()
+                    {
+                        self.current_editor_mut().undo();
+                    }
+                    lx += btn_w + btn_gap;
+
+                    let r_redo = Rect::from_min_size(Pos2::new(lx, row_rect.top()), Vec2::new(btn_w, bar_h));
+                    if modern_tb_icon_btn(
+                        ui,
+                        r_redo,
+                        "redo",
+                        "Redo",
+                        label_t,
+                        can_redo,
+                        surface,
+                        text_fg,
+                        disabled_fg,
+                        "Redo (Ctrl+Y)",
+                        |p, c, en| {
+                            p.text(
+                                c,
+                                Align2::CENTER_CENTER,
+                                icon::ARROW_CLOCKWISE,
+                                FontId::proportional(18.0),
+                                if en { icon_fg } else { disabled_fg },
+                            );
+                        },
+                    )
+                    .clicked()
+                    {
+                        self.current_editor_mut().redo();
+                    }
+                    lx += btn_w;
+                    draw_sep(lx);
+                    lx += sep_w;
+
+                    let r_info = Rect::from_min_size(Pos2::new(lx, row_rect.top()), Vec2::new(btn_w, bar_h));
+                    if modern_tb_icon_btn(
+                        ui,
+                        r_info,
+                        "info",
+                        "Info",
+                        label_t,
+                        true,
+                        surface,
+                        text_fg,
+                        disabled_fg,
+                        if cfg!(target_os = "macos") {
+                            "Title & Song Information... (Cmd+L)"
+                        } else {
+                            "Title & Song Information... (Ctrl+L)"
+                        },
+                        |p, c, _| {
+                            p.text(c, Align2::CENTER_CENTER, icon::INFO, FontId::proportional(18.0), icon_fg);
+                        },
+                    )
+                    .clicked()
+                    {
+                        self.open_title_comments_dialog();
+                    }
+                }
+
+                // --- Center Group (Playback) ---
+                let cy = row_rect.center().y;
+                let mut cx = center_x;
+
+                // Preview cycle button (Off -> Track -> All -> Off)
+                let preview_rect = Rect::from_center_size(Pos2::new(cx + 23.0, cy), Vec2::new(46.0, 48.0));
+                let preview_resp = ui
+                    .interact(preview_rect, ui.make_persistent_id("modern_tb_preview"), Sense::click())
+                    .on_hover_text(match preview_mode {
+                        PlayWhileEditingMode::Off => "Preview While Editing: Off (click to cycle)",
+                        PlayWhileEditingMode::CurrentTrack => {
+                            "Preview While Editing: Track (click to cycle)"
+                        }
+                        PlayWhileEditingMode::AllTracks => {
+                            "Preview While Editing: All Tracks (click to cycle)"
+                        }
+                    });
+                let (prev_lbl, prev_on) = match preview_mode {
+                    PlayWhileEditingMode::Off => ("Off", false),
+                    PlayWhileEditingMode::CurrentTrack => ("Track", true),
+                    PlayWhileEditingMode::AllTracks => ("All", true),
+                };
+                if preview_resp.hovered() {
+                    painter.rect_filled(preview_rect, CornerRadius::same(8), surface);
+                }
+                let prev_col = if prev_on { accent_c } else { icon_fg };
+                painter.text(
+                    Pos2::new(preview_rect.center().x, preview_rect.center().y - 8.0),
+                    Align2::CENTER_CENTER,
+                    icon::HEADPHONES,
+                    FontId::proportional(18.0),
+                    prev_col,
+                );
+                painter.text(
+                    Pos2::new(preview_rect.center().x, preview_rect.bottom() - 10.0),
+                    Align2::CENTER_CENTER,
+                    prev_lbl,
+                    FontId::proportional(10.5),
+                    if prev_on { text_fg } else { disabled_fg },
+                );
+                if preview_resp.clicked() {
+                    let ed = self.current_editor_mut();
+                    ed.play_while_editing = match ed.play_while_editing {
+                        PlayWhileEditingMode::Off => PlayWhileEditingMode::CurrentTrack,
+                        PlayWhileEditingMode::CurrentTrack => PlayWhileEditingMode::AllTracks,
+                        PlayWhileEditingMode::AllTracks => PlayWhileEditingMode::Off,
+                    };
+                }
+                cx += 46.0 + 10.0;
+
+                // Large Play All circular button
+                let play_all_d = 48.0_f32;
+                let play_all_c = Pos2::new(cx + play_all_d * 0.5, cy);
+                let play_all_rect = Rect::from_center_size(play_all_c, Vec2::splat(play_all_d));
+                let play_all_resp = ui
+                    .interact(play_all_rect, ui.make_persistent_id("modern_tb_play_all"), Sense::click())
+                    .on_hover_text("Play All Tracks (F6)");
+                let pa_fill = if play_all_resp.hovered() || play_all_resp.is_pointer_button_down_on() {
+                    Color32::from_rgb(
+                        accent_c.r().saturating_add(18),
+                        accent_c.g().saturating_add(18),
+                        accent_c.b().saturating_add(18),
+                    )
+                } else {
+                    accent_c
+                };
+                if play_all_active {
+                    painter.circle_stroke(
+                        play_all_c,
+                        play_all_d * 0.5 + 2.0,
+                        Stroke::new(
+                            1.5_f32,
+                            Color32::from_rgba_unmultiplied(accent_c.r(), accent_c.g(), accent_c.b(), 140),
+                        ),
+                    );
+                }
+                painter.circle_filled(play_all_c, play_all_d * 0.5, pa_fill);
+                painter.text(
+                    Pos2::new(play_all_c.x - 4.5, play_all_c.y),
+                    Align2::CENTER_CENTER,
+                    icon::PLAY,
+                    FontId::proportional(15.0),
+                    accent_fg,
+                );
+                painter.text(
+                    Pos2::new(play_all_c.x + 4.5, play_all_c.y),
+                    Align2::CENTER_CENTER,
+                    icon::PLAY,
+                    FontId::proportional(15.0),
+                    accent_fg,
+                );
+                if play_all_resp.clicked() {
+                    self.start_play(false);
+                }
+                cx += play_all_d + 8.0;
+
+                // Smaller Play Current Track circular button
+                let sub_d = 36.0_f32;
+                let play_tr_c = Pos2::new(cx + sub_d * 0.5, cy);
+                let play_tr_rect = Rect::from_center_size(play_tr_c, Vec2::splat(sub_d));
+                let play_tr_resp = ui
+                    .interact(play_tr_rect, ui.make_persistent_id("modern_tb_play_track"), Sense::click())
+                    .on_hover_text("Play Current Track (F5)");
+                let pt_fill = if play_track_active {
+                    accent_c
+                } else if play_tr_resp.hovered() {
+                    Color32::from_rgb(
+                        surface.r().saturating_add(18),
+                        surface.g().saturating_add(18),
+                        surface.b().saturating_add(18),
+                    )
+                } else {
+                    surface
+                };
+                painter.circle_filled(play_tr_c, sub_d * 0.5, pt_fill);
+                if play_track_active {
+                    painter.circle_stroke(
+                        play_tr_c,
+                        sub_d * 0.5 + 1.5,
+                        Stroke::new(
+                            1.2_f32,
+                            Color32::from_rgba_unmultiplied(accent_c.r(), accent_c.g(), accent_c.b(), 140),
+                        ),
+                    );
+                }
+                painter.text(
+                    Pos2::new(play_tr_c.x + 1.0, play_tr_c.y),
+                    Align2::CENTER_CENTER,
+                    icon::PLAY,
+                    FontId::proportional(15.0),
+                    if play_track_active { accent_fg } else { icon_fg },
+                );
+                if play_tr_resp.clicked() {
+                    self.start_play(true);
+                }
+                cx += sub_d + 8.0;
+
+                // Stop circular button (lights up red during playback)
+                let red_stop = Color32::from_rgb(0xEF, 0x44, 0x44);
+                let stop_c = Pos2::new(cx + sub_d * 0.5, cy);
+                let stop_rect = Rect::from_center_size(stop_c, Vec2::splat(sub_d));
+                let stop_sense = if playback.is_playing {
+                    Sense::click()
+                } else {
+                    Sense::hover()
+                };
+                let stop_resp = ui
+                    .interact(stop_rect, ui.make_persistent_id("modern_tb_stop"), stop_sense)
+                    .on_hover_text("Stop Playback (F8)");
+                let stop_fill = if playback.is_playing {
+                    if stop_resp.hovered() {
+                        Color32::from_rgb(0xF8, 0x71, 0x71)
+                    } else {
+                        red_stop
+                    }
+                } else {
+                    surface
+                };
+                painter.circle_filled(stop_c, sub_d * 0.5, stop_fill);
+                painter.text(
+                    stop_c,
+                    Align2::CENTER_CENTER,
+                    icon::STOP,
+                    FontId::proportional(15.0),
+                    if playback.is_playing { Color32::WHITE } else { disabled_fg },
+                );
+                if stop_resp.clicked() {
+                    self.stop_playback_now(true);
+                }
+                cx += sub_d + 10.0;
+
+                // Two-tier Repeat / Return toggles
+                let stack_w = 84.0_f32;
+                let pill_h = 22.0_f32;
+                let rep_rect = Rect::from_min_size(
+                    Pos2::new(cx, cy - pill_h - 2.0),
+                    Vec2::new(stack_w, pill_h),
+                );
+                if modern_tb_pill_toggle(
+                    ui,
+                    rep_rect,
+                    "modern_tb_repeat",
+                    icon::ARROWS_COUNTER_CLOCKWISE,
+                    "Repeat",
+                    play_repeats,
+                    surface,
+                    accent_c,
+                    text_fg,
+                    icon_fg,
+                    disabled_fg,
+                    if play_repeats {
+                        "Playing repeats (click to ignore)"
+                    } else {
+                        "Ignoring repeats (click to play)"
+                    },
+                )
+                .clicked()
+                {
+                    let ed = self.current_editor_mut();
+                    ed.ignore_repeats_on_playback = !ed.ignore_repeats_on_playback;
+                }
+
+                let ret_rect = Rect::from_min_size(
+                    Pos2::new(cx, cy + 2.0),
+                    Vec2::new(stack_w, pill_h),
+                );
+                if modern_tb_pill_toggle(
+                    ui,
+                    ret_rect,
+                    "modern_tb_return",
+                    icon::SKIP_BACK,
+                    "Return",
+                    rewind_on,
+                    surface,
+                    accent_c,
+                    text_fg,
+                    icon_fg,
+                    disabled_fg,
+                    if rewind_on {
+                        "Rewind on Stop: On (F9 to toggle)"
+                    } else {
+                        "Rewind on Stop: Off (F9 to toggle)"
+                    },
+                )
+                .clicked()
+                {
+                    self.options.rewind_on_stop = !self.options.rewind_on_stop;
+                    self.options.save();
+                }
+
+                // --- Right Group (Timing Pill + Metronome) ---
+                let pill_rect = Rect::from_center_size(
+                    Pos2::new(right_x + right_pill_w * 0.5, cy),
+                    Vec2::new(right_pill_w, 44.0),
+                );
+                let pill_bg = Color32::from_rgb(
+                    bg_chrome.r().saturating_sub(14),
+                    bg_chrome.g().saturating_sub(14),
+                    bg_chrome.b().saturating_sub(14),
+                );
+                painter.rect_filled(pill_rect, CornerRadius::same(8), pill_bg);
+                painter.rect_stroke(
+                    pill_rect,
+                    CornerRadius::same(8),
+                    Stroke::new(1.0_f32, border_c),
+                    StrokeKind::Inside,
+                );
+
+                let div_x = pill_rect.left() + time_zone_w;
+                painter.line_segment(
+                    [
+                        Pos2::new(div_x, pill_rect.top() + 8.0),
+                        Pos2::new(div_x, pill_rect.bottom() - 8.0),
+                    ],
+                    Stroke::new(1.0_f32, border_c),
+                );
+
+                // Bar & Time (clickable -> Time at Cursor)
+                let time_zone = Rect::from_min_max(pill_rect.left_top(), Pos2::new(div_x, pill_rect.bottom()));
+                let time_resp = ui
+                    .interact(time_zone, ui.make_persistent_id("modern_tb_time"), Sense::click())
+                    .on_hover_text("Time at Cursor / Song Duration (click for details, Ctrl+#)");
+                let time_str = format!(
+                    "Bar {}  {} / {}",
+                    disp_bar,
+                    fmt_mmss(cur_time_ms),
+                    fmt_mmss(dur_time_ms),
+                );
+                painter.text(
+                    time_zone.center(),
+                    Align2::CENTER_CENTER,
+                    time_str,
+                    FontId::monospace(11.0),
+                    if time_resp.hovered() { accent_c } else { text_fg },
+                );
+                if time_resp.clicked() {
+                    self.dialog = ActiveDialog::TimeAtCursor;
+                }
+
+                // BPM number (top half -> opens Tempo dialog)
+                let bpm_top = Rect::from_min_max(
+                    Pos2::new(div_x + 2.0, pill_rect.top() + 2.0),
+                    Pos2::new(pill_rect.right() - 2.0, pill_rect.center().y + 1.0),
+                );
+                let bpm_resp = ui
+                    .interact(bpm_top, ui.make_persistent_id("modern_tb_bpm_val"), Sense::click())
+                    .on_hover_text(format!(
+                        "{} Tempo: {} BPM\nClick to open Tempo & Tap Tempo...",
+                        if show_initial { "Song" } else { "Current" },
+                        fmt_bpm_display(disp_bpm_f64),
+                    ));
+                let bpm_text = format!("{} BPM", fmt_bpm_display(disp_bpm_f64));
+                painter.text(
+                    Pos2::new(bpm_top.center().x, bpm_top.center().y + 1.0),
+                    Align2::CENTER_CENTER,
+                    bpm_text,
+                    FontId::monospace(12.0),
+                    if bpm_resp.hovered() { accent_c } else { text_fg },
+                );
+                if bpm_resp.clicked() {
+                    let at_song_start = self.current_editor().cursor.space_idx == 0;
+                    self.dialog = ActiveDialog::Tempo {
+                        bpm: disp_bpm_u16,
+                        apply_initial: show_initial || at_song_start,
+                        last_tap: None,
+                        tap_intervals: Vec::new(),
+                    };
+                }
+
+                // Cur / Song toggle (bottom half -> toggles toolbar_show_initial_tempo)
+                let bpm_bot = Rect::from_min_max(
+                    Pos2::new(div_x + 2.0, pill_rect.center().y + 1.0),
+                    Pos2::new(pill_rect.right() - 2.0, pill_rect.bottom() - 2.0),
+                );
+                let mode_resp = ui
+                    .interact(bpm_bot, ui.make_persistent_id("modern_tb_bpm_mode"), Sense::click())
+                    .on_hover_text("Click to switch between Current and Song tempo");
+                let mode_col = if mode_resp.hovered() { text_fg } else { disabled_fg };
+                let mode_lbl = if show_initial { "Song" } else { "Cur" };
+                painter.text(
+                    Pos2::new(bpm_bot.center().x - 7.0, bpm_bot.center().y - 1.0),
+                    Align2::CENTER_CENTER,
+                    mode_lbl,
+                    FontId::proportional(10.5),
+                    mode_col,
+                );
+                paint_swap_arrows(
+                    &painter,
+                    Pos2::new(bpm_bot.center().x + 16.0, bpm_bot.center().y - 1.0),
+                    mode_col,
+                );
+                if mode_resp.clicked() {
+                    self.toolbar_show_initial_tempo = !self.toolbar_show_initial_tempo;
+                }
+
+                // Metronome toggle
+                let metro_rect = Rect::from_center_size(
+                    Pos2::new(right_x + right_pill_w + 8.0 + 18.0, cy),
+                    Vec2::splat(36.0),
+                );
+                let metro_resp = ui
+                    .interact(metro_rect, ui.make_persistent_id("modern_tb_metro"), Sense::click())
+                    .on_hover_text(if metro_on {
+                        "Metronome: On (F11 to toggle)"
+                    } else {
+                        "Metronome: Off (F11 to toggle)"
+                    });
+                let metro_fill = if metro_on {
+                    accent_c
+                } else if metro_resp.hovered() {
+                    surface
+                } else {
+                    Color32::TRANSPARENT
+                };
+                if metro_fill != Color32::TRANSPARENT {
+                    painter.rect_filled(metro_rect, CornerRadius::same(8), metro_fill);
+                }
+                painter.text(
+                    metro_rect.center(),
+                    Align2::CENTER_CENTER,
+                    icon::METRONOME,
+                    FontId::proportional(18.0),
+                    if metro_on { accent_fg } else { icon_fg },
+                );
+                if metro_resp.clicked() {
+                    self.toggle_metronome();
+                }
+            });
+    }
+}
+
+fn fmt_bpm_display(bpm: f64) -> String {
+    let rounded = bpm.round();
+    if (bpm - rounded).abs() < 0.005 {
+        format!("{:.0}", rounded)
+    } else {
+        let s = format!("{bpm:.2}");
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[allow(clippy::too_many_arguments)]
+fn modern_tb_icon_btn(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id_key: &str,
+    label: &str,
+    label_t: f32,
+    enabled: bool,
+    surface: Color32,
+    text_fg: Color32,
+    disabled_fg: Color32,
+    tooltip: &str,
+    paint_glyph: impl FnOnce(&egui::Painter, Pos2, bool),
+) -> egui::Response {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let resp = ui
+        .interact(rect, ui.make_persistent_id(("modern_tb_btn", id_key)), sense)
+        .on_hover_text(tooltip);
+    if enabled && (resp.hovered() || resp.is_pointer_button_down_on()) {
+        let fill_rect = rect.shrink2(Vec2::new(0.0, 4.0));
+        ui.painter()
+            .rect_filled(fill_rect, CornerRadius::same(6), surface);
+    }
+    let icon_center = Pos2::new(rect.center().x, rect.center().y - 5.5 * label_t);
+    paint_glyph(ui.painter(), icon_center, enabled);
+    if label_t > 0.02 {
+        let base_c = if enabled { text_fg } else { disabled_fg };
+        let col = Color32::from_rgba_unmultiplied(
+            base_c.r(),
+            base_c.g(),
+            base_c.b(),
+            (label_t * 225.0).clamp(0.0, 255.0) as u8,
+        );
+        ui.painter().text(
+            Pos2::new(rect.center().x, rect.bottom() - 8.5),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(9.5),
+            col,
+        );
+    }
+    resp
+}
+
+#[cfg(not(target_os = "macos"))]
+#[allow(clippy::too_many_arguments)]
+fn modern_tb_pill_toggle(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id_key: &str,
+    glyph: &str,
+    label: &str,
+    active: bool,
+    surface: Color32,
+    accent_c: Color32,
+    text_fg: Color32,
+    icon_fg: Color32,
+    disabled_fg: Color32,
+    tooltip: &str,
+) -> egui::Response {
+    let resp = ui
+        .interact(rect, ui.make_persistent_id(id_key), Sense::click())
+        .on_hover_text(tooltip);
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(6), surface);
+    }
+    let glyph_fg = if active { accent_c } else { icon_fg };
+    let label_fg = if active { text_fg } else { disabled_fg };
+    ui.painter().text(
+        Pos2::new(rect.left() + 14.0, rect.center().y),
+        Align2::CENTER_CENTER,
+        glyph,
+        FontId::proportional(13.0),
+        glyph_fg,
+    );
+    ui.painter().text(
+        Pos2::new(rect.left() + 26.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(11.0),
+        label_fg,
+    );
+    resp
+}
+
+#[cfg(not(target_os = "macos"))]
+fn paint_swap_arrows(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let s = Stroke::new(1.0_f32, color);
+    let y_top = center.y - 2.0;
+    let y_bot = center.y + 2.0;
+    let x0 = center.x - 4.0;
+    let x1 = center.x + 4.0;
+    painter.line_segment([Pos2::new(x0, y_top), Pos2::new(x1, y_top)], s);
+    painter.line_segment([Pos2::new(x1 - 2.2, y_top - 1.8), Pos2::new(x1, y_top)], s);
+    painter.line_segment([Pos2::new(x1, y_bot), Pos2::new(x0, y_bot)], s);
+    painter.line_segment([Pos2::new(x0 + 2.2, y_bot + 1.8), Pos2::new(x0, y_bot)], s);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4605,7 +6151,7 @@ pub fn sc(s: &str) -> String {
         let special = match s {
             "Ctrl+Y" => Some("⇧⌘Z"),
             "Ctrl+#" => Some("⌘I"),
-            "F5" => Some("⇧⌘↩ or F5"),
+            "F5" => Some("↩ or F5"),
             "F6" => Some("⌘↩ or F6"),
             "F8" => Some("⌘. or F8"),
             _ => None,
@@ -4629,13 +6175,22 @@ pub fn sc(s: &str) -> String {
     }
 }
 
+/// A fresh press of Return or Enter. Repeats are ignored so that holding the key to
+/// confirm a dialog doesn't also start playback.
+#[cfg(target_os = "macos")]
+fn return_pressed(events: &[Event]) -> bool {
+    events.iter().any(|ev| {
+        matches!(ev, Event::Key { key: Key::Enter, pressed: true, repeat: false, .. })
+    })
+}
+
 /// Logic-style LCD: recessed display showing the bar and tempo.
 #[cfg(target_os = "macos")]
 #[allow(clippy::too_many_arguments)]
 fn lcd_display(
     ui: &mut egui::Ui,
     bar: usize,
-    bpm: u16,
+    bpm: &str,
     showing_initial: bool,
     tooltip: &str,
     height: f32,
@@ -4666,7 +6221,7 @@ fn lcd_display(
     let tempo_x = (split + lcd.right()) * 0.5;
     p.text(Pos2::new(bar_x, num_y), Align2::CENTER_CENTER, bar.to_string(), num_font.clone(), text);
     p.text(Pos2::new(bar_x, cap_y), Align2::CENTER_CENTER, "BAR", cap_font.clone(), muted);
-    p.text(Pos2::new(tempo_x, num_y), Align2::CENTER_CENTER, bpm.to_string(), num_font, text);
+    p.text(Pos2::new(tempo_x, num_y), Align2::CENTER_CENTER, bpm, num_font, text);
     p.text(
         Pos2::new(tempo_x, cap_y),
         Align2::CENTER_CENTER,

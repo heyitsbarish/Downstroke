@@ -839,6 +839,17 @@ fn build_ephemeral_tbt(
             ui_solo: false,
             ui_hide_text: false,
             ui_collapsed: false,
+            ext_title: None,
+            ext_subtitle: None,
+            ext_color: None,
+            capo: None,
+            initial_cc7: None,
+            initial_cc11: None,
+            ext_cc7: BTreeMap::new(),
+            ext_cc11: BTreeMap::new(),
+            ext_titles: BTreeMap::new(),
+            ext_colors: BTreeMap::new(),
+            ext_unknown: serde_json::Map::new(),
         });
     }
 
@@ -863,10 +874,16 @@ fn build_ephemeral_tbt(
             album: String::new(),
             transcribed_by: "midi2tab".to_string(),
             comment: String::new(),
+            ext_meta: Default::default(),
         },
         bar_lines,
         plain_space_count: total_spaces,
         tracks: tbt_tracks,
+        sections: Vec::new(),
+        ext_integrity_status: crate::rbt_ext::IntegrityStatus::None,
+        ext_warnings: Vec::new(),
+        ext_schema_version: crate::rbt_ext::SCHEMA_VERSION,
+        ext_unknown_top: serde_json::Map::new(),
     };
 
     write_tbt_file(&song)
@@ -3915,10 +3932,16 @@ pub fn convert_smf_to_song(
             album: String::new(),
             transcribed_by: "Downstroke MIDI Import".to_string(),
             comment: String::new(),
+            ext_meta: Default::default(),
         },
         bar_lines,
         plain_space_count,
         tracks,
+        sections: Vec::new(),
+        ext_integrity_status: crate::rbt_ext::IntegrityStatus::None,
+        ext_warnings: Vec::new(),
+        ext_schema_version: crate::rbt_ext::SCHEMA_VERSION,
+        ext_unknown_top: serde_json::Map::new(),
     };
 
     Ok(SongImportOutput {

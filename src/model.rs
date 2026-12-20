@@ -82,7 +82,8 @@ pub const STRING_EFFECTS: &[StringEffectMeta] = &[
 ];
 
 pub fn string_effect_from_char(ch: char) -> Option<u8> {
-    STRING_EFFECTS.iter().find(|e| e.symbol == ch).map(|e| e.code)
+    let lower = ch.to_ascii_lowercase();
+    STRING_EFFECTS.iter().find(|e| e.symbol == lower).map(|e| e.code)
 }
 
 pub mod track_fx {
@@ -96,6 +97,11 @@ pub mod track_fx {
     pub const REVERB: u16 = 8;
     pub const MODULATION: u16 = 9;
     pub const PITCH_BEND: u16 = 10;
+    // Editor-only selector IDs for Rabit extended format (stored in Track.ext_*, never written to binary .tbt stream)
+    pub const EXT_CC7: u16 = 1001;
+    pub const EXT_CC11: u16 = 1002;
+    pub const EXT_TITLE: u16 = 1003;
+    pub const EXT_COLOR: u16 = 1004;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,6 +248,18 @@ pub struct Track {
     pub ui_solo: bool,
     pub ui_hide_text: bool,
     pub ui_collapsed: bool,
+    // Rabit extended format fields (<?rbt ... ?>, plain-space indexed)
+    pub ext_title: Option<String>,
+    pub ext_subtitle: Option<String>,
+    pub ext_color: Option<String>,
+    pub capo: Option<u8>,
+    pub initial_cc7: Option<u8>,
+    pub initial_cc11: Option<u8>,
+    pub ext_cc7: BTreeMap<usize, u8>,
+    pub ext_cc11: BTreeMap<usize, u8>,
+    pub ext_titles: BTreeMap<usize, String>,
+    pub ext_colors: BTreeMap<usize, String>,
+    pub ext_unknown: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Track {
@@ -276,7 +294,140 @@ impl Track {
             ui_solo: false,
             ui_hide_text: false,
             ui_collapsed: false,
+            ext_title: None,
+            ext_subtitle: None,
+            ext_color: None,
+            capo: None,
+            initial_cc7: None,
+            initial_cc11: None,
+            ext_cc7: BTreeMap::new(),
+            ext_cc11: BTreeMap::new(),
+            ext_titles: BTreeMap::new(),
+            ext_colors: BTreeMap::new(),
+            ext_unknown: serde_json::Map::new(),
         }
+    }
+
+    pub fn ext_has_any_event_at(&self, plain: usize) -> bool {
+        self.ext_cc7.contains_key(&plain)
+            || self.ext_cc11.contains_key(&plain)
+            || self.ext_titles.contains_key(&plain)
+            || self.ext_colors.contains_key(&plain)
+    }
+
+    pub fn ext_event_count_at(&self, plain: usize) -> usize {
+        usize::from(self.ext_cc7.contains_key(&plain))
+            + usize::from(self.ext_cc11.contains_key(&plain))
+            + usize::from(self.ext_titles.contains_key(&plain))
+            + usize::from(self.ext_colors.contains_key(&plain))
+    }
+
+    pub fn ext_single_letter_at(&self, plain: usize) -> Option<char> {
+        if self.ext_cc7.contains_key(&plain) {
+            Some('L')
+        } else if self.ext_cc11.contains_key(&plain) {
+            Some('E')
+        } else if self.ext_titles.contains_key(&plain) {
+            Some('N')
+        } else if self.ext_colors.contains_key(&plain) {
+            Some('K')
+        } else {
+            None
+        }
+    }
+
+    pub fn ext_event_descriptions_at(&self, plain: usize) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(&v) = self.ext_cc7.get(&plain) {
+            out.push(format!("Track Volume (CC7): {v} [Ext]"));
+        }
+        if let Some(&v) = self.ext_cc11.get(&plain) {
+            out.push(format!("Expression (CC11): {v} [Ext]"));
+        }
+        if let Some(t) = self.ext_titles.get(&plain) {
+            if t.trim().is_empty() {
+                out.push("Track Title: (revert to default) [Ext]".to_string());
+            } else {
+                out.push(format!("Track Title: \"{t}\" [Ext]"));
+            }
+        }
+        if let Some(c) = self.ext_colors.get(&plain) {
+            if c.trim().is_empty() {
+                out.push("Track Color: (revert to default) [Ext]".to_string());
+            } else {
+                out.push(format!("Track Color: {c} [Ext]"));
+            }
+        }
+        out
+    }
+
+    /// Resolves the active track title at a plain-space position, falling back to
+    /// base `ext_title` and finally the GM instrument name.
+    pub fn effective_title_at(&self, plain: usize, is_ch10: bool) -> String {
+        if let Some((_, t)) = self.ext_titles.range(..=plain).next_back() {
+            if !t.trim().is_empty() {
+                return t.clone();
+            }
+        }
+        if let Some(t) = self.ext_title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            return t.to_string();
+        }
+        track_instrument_name(self, is_ch10).to_string()
+    }
+
+    /// Resolves the active track accent color hex (`#RRGGBB`) at a plain-space position.
+    pub fn effective_color_at(&self, plain: usize) -> Option<&str> {
+        if let Some((_, c)) = self.ext_colors.range(..=plain).next_back() {
+            if !c.trim().is_empty() {
+                return Some(c.as_str());
+            }
+        }
+        self.ext_color.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    }
+
+    /// Shifts all plain-space indexed extended events starting at `from_plain` by `delta`.
+    pub fn shift_ext_events(&mut self, from_plain: usize, delta: isize) {
+        fn shift_map<T>(map: &mut BTreeMap<usize, T>, from_plain: usize, delta: isize) {
+            let old = std::mem::take(map);
+            for (k, v) in old {
+                if k < from_plain {
+                    map.insert(k, v);
+                } else if delta >= 0 {
+                    map.insert(k.saturating_add(delta as usize), v);
+                } else {
+                    let rem = (-delta) as usize;
+                    if k >= from_plain.saturating_add(rem) {
+                        map.insert(k.saturating_sub(rem), v);
+                    }
+                }
+            }
+        }
+        shift_map(&mut self.ext_cc7, from_plain, delta);
+        shift_map(&mut self.ext_cc11, from_plain, delta);
+        shift_map(&mut self.ext_titles, from_plain, delta);
+        shift_map(&mut self.ext_colors, from_plain, delta);
+    }
+
+    /// Clears extended timeline events (CC7, CC11, titles, colors), preserving track metadata.
+    pub fn clear_ext_timeline_events(&mut self) {
+        self.ext_cc7.clear();
+        self.ext_cc11.clear();
+        self.ext_titles.clear();
+        self.ext_colors.clear();
+    }
+
+    pub fn has_any_ext_data(&self) -> bool {
+        self.ext_title.as_deref().is_some_and(|s| !s.trim().is_empty())
+            || self.ext_subtitle.as_deref().is_some_and(|s| !s.trim().is_empty())
+            || self.ext_color.as_deref().is_some_and(|s| !s.trim().is_empty())
+            || self.capo.is_some_and(|c| c > 0)
+            || self.initial_cc7.is_some_and(|v| v != 127)
+            || self.initial_cc11.is_some_and(|v| v != 127)
+            || !self.ext_cc7.is_empty()
+            || !self.ext_cc11.is_empty()
+            || !self.ext_titles.is_empty()
+            || !self.ext_colors.is_empty()
+            || !self.ext_unknown.is_empty()
     }
 
     pub fn open_string_midi(&self, logical_string: usize) -> i16 {
@@ -436,12 +587,43 @@ impl Track {
 }
 
 #[derive(Clone, Debug, Default)]
+pub struct ExtendedMeta {
+    pub year: String,
+    pub genre: String,
+    pub url: String,
+    pub copyright: String,
+    pub bpm_decimal: Option<f64>,
+    pub notes: String,
+    pub unknown: serde_json::Map<String, serde_json::Value>,
+}
+
+impl ExtendedMeta {
+    pub fn is_empty(&self) -> bool {
+        self.year.trim().is_empty()
+            && self.genre.trim().is_empty()
+            && self.url.trim().is_empty()
+            && self.copyright.trim().is_empty()
+            && self.bpm_decimal.is_none()
+            && self.notes.trim().is_empty()
+            && self.unknown.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SongSection {
+    pub space: usize,
+    pub name: String,
+    pub color: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct Metadata {
     pub title: String,
     pub artist: String,
     pub album: String,
     pub transcribed_by: String,
     pub comment: String,
+    pub ext_meta: ExtendedMeta,
 }
 
 #[derive(Clone, Debug)]
@@ -452,6 +634,11 @@ pub struct Song {
     pub bar_lines: BTreeMap<usize, BarLine>,
     pub plain_space_count: usize,
     pub tracks: Vec<Track>,
+    pub sections: Vec<SongSection>,
+    pub ext_integrity_status: crate::rbt_ext::IntegrityStatus,
+    pub ext_warnings: Vec<String>,
+    pub ext_schema_version: u64,
+    pub ext_unknown_top: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Song {
@@ -468,7 +655,56 @@ impl Song {
             bar_lines,
             plain_space_count: total_spaces,
             tracks: vec![Track::new(InstrumentKind::Guitar6, total_spaces, 1)],
+            sections: Vec::new(),
+            ext_integrity_status: crate::rbt_ext::IntegrityStatus::None,
+            ext_warnings: Vec::new(),
+            ext_schema_version: crate::rbt_ext::SCHEMA_VERSION,
+            ext_unknown_top: serde_json::Map::new(),
         }
+    }
+
+    pub fn effective_initial_bpm(&self) -> f64 {
+        self.metadata
+            .ext_meta
+            .bpm_decimal
+            .filter(|b| b.is_finite() && (20.0..=500.0).contains(b))
+            .unwrap_or_else(|| self.initial_tempo.clamp(30, 500) as f64)
+    }
+
+    pub fn has_any_ext_data(&self) -> bool {
+        !self.metadata.ext_meta.is_empty()
+            || !self.sections.is_empty()
+            || !self.ext_unknown_top.is_empty()
+            || self.tracks.iter().any(Track::has_any_ext_data)
+    }
+
+    pub fn shift_sections(&mut self, from_plain: usize, delta: isize) {
+        let mut next = Vec::with_capacity(self.sections.len());
+        for mut sec in self.sections.drain(..) {
+            if sec.space < from_plain {
+                next.push(sec);
+            } else if delta >= 0 {
+                sec.space = sec.space.saturating_add(delta as usize);
+                next.push(sec);
+            } else {
+                let rem = (-delta) as usize;
+                if sec.space >= from_plain.saturating_add(rem) {
+                    sec.space = sec.space.saturating_sub(rem);
+                    next.push(sec);
+                }
+            }
+        }
+        next.sort_by_key(|s| s.space);
+        self.sections = next;
+    }
+
+    pub fn strip_timeline_ext_data(&mut self) {
+        self.sections.clear();
+        for tr in &mut self.tracks {
+            tr.clear_ext_timeline_events();
+        }
+        self.ext_integrity_status = crate::rbt_ext::IntegrityStatus::None;
+        self.ext_warnings.clear();
     }
 
     pub fn sorted_bar_starts(&self) -> Vec<usize> {
@@ -485,6 +721,7 @@ impl Song {
             || !self.metadata.album.trim().is_empty()
             || !self.metadata.transcribed_by.trim().is_empty()
             || !self.metadata.comment.trim().is_empty()
+            || self.has_any_ext_data()
         {
             return false;
         }
@@ -518,6 +755,22 @@ impl Song {
             }
         }
         bar
+    }
+
+    pub fn status_info_summary(&self) -> Option<String> {
+        let parts: Vec<&str> = [
+            self.metadata.title.trim(),
+            self.metadata.artist.trim(),
+            self.metadata.transcribed_by.trim(),
+        ]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect();
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(" / "))
+        }
     }
 
     pub fn compute_midi_channel_map(&self) -> Vec<u8> {
@@ -617,7 +870,7 @@ impl Song {
         let target_floor = (target + 1e-6).floor() as usize;
         let target_frac = (target - (target_floor as f64)).clamp(0.0, 1.0);
 
-        let mut bpm = self.initial_tempo.clamp(30, 500);
+        let mut bpm = self.effective_initial_bpm();
         let mut total_sec = 0.0f64;
 
         for sp in seq {
@@ -640,22 +893,22 @@ impl Song {
                     } else {
                         if ev_frac > cur_frac {
                             let df = ev_frac - cur_frac;
-                            total_sec += df * (60.0 / (bpm as f64) / 4.0);
+                            total_sec += df * (60.0 / bpm / 4.0);
                             cur_frac = ev_frac;
                         }
-                        bpm = ev_bpm;
+                        bpm = ev_bpm as f64;
                     }
                 }
             }
             if span_end > cur_frac {
-                total_sec += (span_end - cur_frac) * (60.0 / (bpm as f64) / 4.0);
+                total_sec += (span_end - cur_frac) * (60.0 / bpm / 4.0);
             }
             if sp == target_floor {
                 break;
             }
             if let Some(evs) = tempo_map.get(&sp) {
                 if let Some(&(_, last_bpm)) = evs.last() {
-                    bpm = last_bpm;
+                    bpm = last_bpm as f64;
                 }
             }
         }
@@ -674,7 +927,7 @@ impl Song {
         let target_floor = (target + 1e-6).floor() as usize;
         let target_frac = (target - (target_floor as f64)).clamp(0.0, 1.0);
 
-        let mut bpm = self.initial_tempo.clamp(30, 500);
+        let mut bpm = self.effective_initial_bpm();
         for sp in seq {
             if sp > target_floor {
                 break;
@@ -682,7 +935,7 @@ impl Song {
             if let Some(evs) = tempo_map.get(&sp) {
                 for &(ev_frac, ev_bpm) in evs {
                     if sp < target_floor || ev_frac <= target_frac + 1e-6 {
-                        bpm = ev_bpm;
+                        bpm = ev_bpm as f64;
                     }
                 }
             }
@@ -690,7 +943,7 @@ impl Song {
                 break;
             }
         }
-        bpm.clamp(30, 500)
+        (bpm.round() as u16).clamp(30, 500)
     }
 }
 

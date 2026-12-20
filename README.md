@@ -19,7 +19,7 @@ It is maintained independently by Barish Rocco Madanoglu, and picks up new featu
 
 - **Sound out of the box** - Plays through Apple's built-in General MIDI synth, so there is nothing else to install. You can also send MIDI to any CoreMIDI device, such as the IAC Driver, a hardware port or another app.
 - **Logic Pro-inspired look** - A centred transport with a bar and tempo display, Apple's system fonts, Mac-style controls and the Logic Dark theme.
-- **Native menu bar and shortcuts** - Every command is in the menu bar with the ⌘ shortcuts you'd expect. If you'd rather have the menus inside the window, turn on **View ▸ Show Menus in Window**.
+- **Native menu bar and shortcuts** - Every command is in the menu bar with the ⌘ shortcuts you'd expect, and TabIt's own shortcuts work on ⌃. If you'd rather have the menus inside the window, turn on **View ▸ Show Menus in Window**.
 - **Works with Finder** - Double-click a `.tbt` file, or drop it on the Dock icon, to open it in a new tab.
 - **Apple Silicon and Metal** - Runs natively, with no translation layer. The app icon follows your light or dark appearance.
 
@@ -29,6 +29,8 @@ It is maintained independently by Barish Rocco Madanoglu, and picks up new featu
 - **MIDI import** - Turn a MIDI file into a new song, or add chosen tracks to the song you have open. It works out playable strings and frets for you, and tells you if a note had to be dropped.
 - **Smart copy and paste** - Paste between tracks with different tunings or string counts and keep the same pitches.
 - **Fades and slides** - Write volume, pan, modulation, reverb, chorus or pitch bend changes across a selection, with linear, accelerating or decelerating curves.
+- **Sections and song details** - Mark the intro, verse and chorus on the ruler, and add a genre, year or decimal tempo. Songs still open in TabIt.
+- **Volume and expression** - Automate track volume and expression separately from how hard notes are struck.
 - **Tabs** - Keep several songs open and reorder them like browser tabs.
 - **Track controls** - Headers stay in view as you scroll. Mute, solo or collapse any track.
 - **Themes** - Change every colour, and share themes as small files.
@@ -49,7 +51,7 @@ All track effects in one place:
 
 Fades and slides, with a choice of curves:
 
-<p align="center"><img src="macos/screenshots/fade-slide-effect.png" width="458" alt="Fade and slide dialog"></p>
+<p align="center"><img src="macos/screenshots/fade-slide-effect.png" width="478" alt="Fade and slide dialog"></p>
 
 Tunings, with options for notes already on the track:
 

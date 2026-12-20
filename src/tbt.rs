@@ -420,6 +420,7 @@ pub fn parse_tbt_file(data: &[u8]) -> Result<Song, String> {
             album: mr.read_pascal2().unwrap_or_default(),
             transcribed_by: mr.read_pascal2().unwrap_or_default(),
             comment: mr.read_pascal2().unwrap_or_default(),
+            ext_meta: Default::default(),
         }
     } else {
         Metadata {
@@ -428,6 +429,7 @@ pub fn parse_tbt_file(data: &[u8]) -> Result<Song, String> {
             album: String::new(),
             transcribed_by: String::new(),
             comment: mr.read_pascal1().unwrap_or_default(),
+            ext_meta: Default::default(),
         }
     };
 
@@ -657,6 +659,17 @@ pub fn parse_tbt_file(data: &[u8]) -> Result<Song, String> {
             ui_solo: false,
             ui_hide_text: false,
             ui_collapsed: false,
+            ext_title: None,
+            ext_subtitle: None,
+            ext_color: None,
+            capo: None,
+            initial_cc7: None,
+            initial_cc11: None,
+            ext_cc7: BTreeMap::new(),
+            ext_cc11: BTreeMap::new(),
+            ext_titles: BTreeMap::new(),
+            ext_colors: BTreeMap::new(),
+            ext_unknown: serde_json::Map::new(),
         });
     }
 
@@ -668,14 +681,24 @@ pub fn parse_tbt_file(data: &[u8]) -> Result<Song, String> {
         120
     };
 
-    Ok(Song {
+    let mut song = Song {
         version_number: ver,
         initial_tempo,
         metadata,
         bar_lines,
         plain_space_count,
         tracks,
-    })
+        sections: Vec::new(),
+        ext_integrity_status: crate::rbt_ext::IntegrityStatus::None,
+        ext_warnings: Vec::new(),
+        ext_schema_version: crate::rbt_ext::SCHEMA_VERSION,
+        ext_unknown_top: serde_json::Map::new(),
+    };
+
+    let ext = crate::rbt_ext::extract(&song.metadata.comment);
+    crate::rbt_ext::apply_to_song(&mut song, ext);
+
+    Ok(song)
 }
 
 /// Serializes `Song` into a compliant TabIt v0x72 `.tbt` binary file.
@@ -763,11 +786,12 @@ pub fn write_tbt_file(song: &Song) -> Result<Vec<u8>, String> {
         meta.push(if tr.is_drum { 1 } else { 0 });
     }
 
+    let encoded_comment = crate::rbt_ext::encode_comment_for_save(song)?;
     write_pascal2(&mut meta, &song.metadata.title);
     write_pascal2(&mut meta, &song.metadata.artist);
     write_pascal2(&mut meta, &song.metadata.album);
     write_pascal2(&mut meta, &song.metadata.transcribed_by);
-    write_pascal2(&mut meta, &song.metadata.comment);
+    write_pascal2(&mut meta, &encoded_comment);
 
     let compressed_meta = deflate_zlib(&meta)?;
 

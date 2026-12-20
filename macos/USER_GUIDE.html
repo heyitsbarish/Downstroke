@@ -521,6 +521,7 @@
       <li><a class="nav-link nav-sub" href="#string-effects">String Effects</a></li>
       <li><a class="nav-link nav-sub" href="#track-effects">Unified Track Effects</a></li>
       <li><a class="nav-link nav-sub" href="#fade-slide">Fade/Slide &amp; Clear Submenu</a></li>
+      <li><a class="nav-link nav-sub" href="#extended-data">Extended Song Data</a></li>
       <li><a class="nav-link" href="#tracks-tunings">6. Tracks, Tunings &amp; Drums</a></li>
       <li><a class="nav-link" href="#playback">7. Playback, Metronome &amp; MIDI Output</a></li>
       <li><a class="nav-link" href="#options-files">8. Settings, Themes &amp; Files</a></li>
@@ -596,7 +597,7 @@
         </thead>
         <tbody>
           <tr><td><strong>New / Open / Save</strong></td><td>Create a blank song (<kbd>&#8984;</kbd>+<kbd>N</kbd>), open a <code>.tbt</code> file (<kbd>&#8984;</kbd>+<kbd>O</kbd>), or save (<kbd>&#8984;</kbd>+<kbd>S</kbd>).</td></tr>
-          <tr><td><strong>Title &amp; Comments</strong></td><td>Edit song Title, Artist, Album, Transcribed By, and multiline Comments.</td></tr>
+          <tr><td><strong>Title &amp; Comments</strong></td><td>Edit song Title, Artist, Album, Transcribed By, sections, extra details and Comments (<kbd>&#8963;</kbd>+<kbd>L</kbd>).</td></tr>
           <tr><td><strong>Cut / Copy / Paste / Undo / Redo</strong></td><td>Standard clipboard and history actions; buttons dim automatically when nothing is available.</td></tr>
           <tr><td><strong>Play / Play All / Stop</strong></td><td>Start playback on the active track (<kbd>F5</kbd>), all tracks (<kbd>F6</kbd>), or stop (<kbd>F8</kbd>).</td></tr>
           <tr><td><strong>Preview While Editing (Ear)</strong></td><td>Choose whether typing notes triggers live audio preview: <em>Off</em>, <em>Current Track</em>, or <em>All Tracks</em>.</td></tr>
@@ -656,7 +657,8 @@
         <li><strong>Preserved Right-Click Selections:</strong> Right-clicking anywhere inside an active selection keeps your selection intact so you can run <strong>Fade/Slide Effect...</strong> or <strong>Clear...</strong> immediately.</li>
         <li><strong>Inserting &amp; Deleting Spaces:</strong> Press <kbd>Insert</kbd> or <kbd>Delete</kbd> to shift notes right or left on the active track; hold <kbd>&#8984;</kbd> (<kbd>&#8984;</kbd>+<kbd>Ins</kbd> / <kbd>&#8984;</kbd>+<kbd>Del</kbd>) to shift across all tracks simultaneously.</li>
         <li><strong>Cross-Track Smart Copy &amp; Paste (<kbd>&#8984;</kbd>+<kbd>C</kbd>/<kbd>X</kbd>/<kbd>V</kbd>):</strong> Copying notes and pasting onto a track with matching strings and tuning pastes directly. When pasting onto a track with a different string count, tuning, or transposition, Downstroke prompts you to either <em>Attempt to map notes to new track</em> (re-fingering notes to preserve sounding MIDI pitch, warning if fret limits are exceeded or dense chords drop lowest notes) or perform a <em>Raw paste (TabIt behavior)</em>.</li>
-        <li><strong>Shifting Bar Lines:</strong> Press <kbd>&#8679;</kbd>+<kbd>Insert</kbd> / <kbd>&#8679;</kbd>+<kbd>Delete</kbd> (or <kbd>Alt</kbd>+<kbd>&rarr;</kbd> / <kbd>Alt</kbd>+<kbd>&larr;</kbd>) to move bar boundaries without moving notes.</li>
+        <li><strong>Shifting Bar Lines:</strong> Press <kbd>&#8679;</kbd>+<kbd>Insert</kbd> / <kbd>&#8679;</kbd>+<kbd>Delete</kbd> (or <kbd>&#8997;</kbd>+<kbd>&rarr;</kbd> / <kbd>&#8997;</kbd>+<kbd>&larr;</kbd>) to move bar boundaries without moving notes.</li>
+        <li><strong>Shifting Notes and Bar Lines Together:</strong> Press <kbd>&#8997;</kbd>+<kbd>&#8984;</kbd>+<kbd>&rarr;</kbd> / <kbd>&#8997;</kbd>+<kbd>&#8984;</kbd>+<kbd>&larr;</kbd> (or <kbd>&#8963;</kbd>+<kbd>&#8679;</kbd>+<kbd>Ins</kbd> / <kbd>Del</kbd>) to move everything after the cursor on all tracks.</li>
         <li><strong>Pitch-Preserving String Move:</strong> Press <kbd>&#8984;</kbd>+<kbd>&uarr;</kbd> or <kbd>&#8984;</kbd>+<kbd>&darr;</kbd> to move a fretted note onto the adjacent string while automatically recalculating the fret number so the sounding MIDI pitch stays identical.</li>
         <li><strong>Bar Duplication:</strong> Press <kbd>&#8984;</kbd>+<kbd>D</kbd> to insert a duplicate of the current bar right after it, or <kbd>&#8984;</kbd>+<kbd>&#8679;</kbd>+<kbd>D</kbd> to overwrite the next bar with a copy of the current bar.</li>
       </ul>
@@ -674,7 +676,7 @@
       <h3>Bars, Staff Breaks &amp; Repeats</h3>
       <ul>
         <li><strong>Bar Lines (<kbd>|</kbd>):</strong> Toggles a standard bar divider at the cursor's plain-time position.</li>
-        <li><strong>Double Bar / Staff Break (<kbd>&#8984;</kbd>+<kbd>B</kbd>):</strong> Toggles a double bar line / staff break marker.</li>
+        <li><strong>Double Bar / Staff Break (<kbd>&#8984;</kbd>+<kbd>B</kbd> or <kbd>&#8963;</kbd>+<kbd>K</kbd>):</strong> Toggles a double bar line / staff break marker.</li>
         <li><strong>Repeats (<kbd>[</kbd> and <kbd>]</kbd>):</strong> Place an Open Repeat at the start of a section with <kbd>[</kbd>, and set a Close Repeat jump-back count (<code>1</code>–<code>99</code>, where <code>1</code> jumps back once to play the section twice) with <kbd>]</kbd>.</li>
         <li><strong>Add Bars &amp; Recreate Bar Lines:</strong> Use the <strong>Song</strong> menu to append/insert uniform bars or strip and rebuild regular bar spacing across the song.</li>
         <li><strong>Time at Cursor (<kbd>&#8984;</kbd>+<kbd>I</kbd>):</strong> Displays exact song timestamp at the cursor and total song duration in <code>MM:SS.cc</code>, reflecting whether repeats are enabled or ignored (plus a side-by-side comparison).</li>
@@ -686,7 +688,7 @@
       </p>
       <ul>
         <li><strong>Track-Specific Display:</strong> Each track can hold its own independent ATRs. Selecting a track updates the shaded region and subdivision notches in the top <strong>Guide Bar</strong> to reflect that track's rhythm grid.</li>
-        <li><strong>Creating an ATR:</strong> Select at least 1 space on the desired track and open <strong>Song &rarr; Create Alternate-Time Region...</strong>. Choose a preset (<em>Half / 32nd-note 2:1</em> or <em>Triplet 3:2</em>) or a <em>Custom X:Y</em> ratio. The selected plain-space count must divide cleanly by <code>Y</code> (for instance, a <code>3:2</code> triplet requires an even number of selected spaces—selecting an odd count is cleanly refused).</li>
+        <li><strong>Creating an ATR:</strong> Select at least 1 space on the desired track and press <kbd>&#8963;</kbd>+<kbd>W</kbd> or open <strong>Create &rarr; Alternate-Time Region...</strong>. Choose a preset (<em>Half / 32nd-note 2:1</em> or <em>Triplet 3:2</em>) or a <em>Custom X:Y</em> ratio. The selected plain-space count must divide cleanly by <code>Y</code> (for instance, a <code>3:2</code> triplet requires an even number of selected spaces—selecting an odd count is cleanly refused).</li>
         <li><strong>Shifting &amp; Partial Deletion:</strong> Inserting or deleting spaces outside an ATR shifts the entire ATR along with its notes. Attempting to insert/delete <em>inside</em> an ATR is blocked with an error to protect timing integrity. However, if you select an ATR slice whose boundaries align cleanly to whole underlying normal spaces, pressing <kbd>Spacebar</kbd> (or choosing <strong>Song &rarr; Remove Alternate-Time Region</strong>) reverts just that aligned portion back to normal spaces while leaving surrounding ATR spaces intact. Misaligned selections are ignored silently on <kbd>Spacebar</kbd>.</li>
       </ul>
 
@@ -734,13 +736,14 @@
         Unlike string effects, Track Effects live in the space's bottom <strong>FX</strong> lane (with descriptive hover tooltips showing icons and exact values) and change track-wide MIDI state from that space forward:
       </p>
       <ul>
-        <li><strong>Tempo:</strong> Override song BPM mid-song (with built-in <strong>Tap Tempo</strong>).</li>
-        <li><strong>Instrument:</strong> Switch MIDI patch (or GM Drum Kit on Channel 10), toggle <strong>Let Notes Ring</strong>, and optionally send a <strong>Bank Select (CC0)</strong> value.</li>
-        <li><strong>Volume:</strong> Set track channel volume (<code>0</code>–<code>127</code>).</li>
-        <li><strong>Stroke Down (<code>D</code>) / Stroke Up (<code>U</code>):</strong> Mutually exclusive visual pick-stroke cues displayed on the tablature lane (visual cues only; zero MIDI output).</li>
-        <li><strong>MIDI Controllers:</strong> Adjust <strong>Pitch Bend</strong> (<code>-2400</code> to <code>+2400</code> cents), <strong>Modulation</strong>, <strong>Pan</strong>, <strong>Reverb</strong>, and <strong>Chorus</strong> (<code>0</code>–<code>127</code>).</li>
+        <li><strong>Tempo (<kbd>&#8963;</kbd>+<kbd>T</kbd>):</strong> Override song BPM mid-song (with built-in <strong>Tap Tempo</strong>).</li>
+        <li><strong>Instrument (<kbd>&#8963;</kbd>+<kbd>I</kbd>):</strong> Switch MIDI patch (or GM Drum Kit on Channel 10), toggle <strong>Let Notes Ring</strong>, and optionally send a <strong>Bank Select (CC0)</strong> value.</li>
+        <li><strong>Volume (<kbd>&#8963;</kbd>+<kbd>H</kbd>):</strong> Set how hard the track's notes are struck (<code>0</code>–<code>127</code>).</li>
+        <li><strong>Stroke Down (<kbd>&#8963;</kbd>+<kbd>D</kbd>) / Stroke Up (<kbd>&#8963;</kbd>+<kbd>U</kbd>):</strong> Mutually exclusive visual pick-stroke cues displayed on the tablature lane (visual cues only; zero MIDI output).</li>
+        <li><strong>MIDI Controllers (<kbd>&#8963;</kbd>+<kbd>Q</kbd>):</strong> Adjust <strong>Pitch Bend</strong> (<code>-2400</code> to <code>+2400</code> cents), <strong>Modulation</strong>, <strong>Pan</strong>, <strong>Reverb</strong>, and <strong>Chorus</strong> (<code>0</code>–<code>127</code>).</li>
       </ul>
       <p>Press <kbd>&#8984;</kbd>+<kbd>&#9003;</kbd> at any time to clear all Track Effects at the cursor or across your selection.</p>
+      <p>With the window open, press a letter to jump to a setting: <kbd>T</kbd> Tempo, <kbd>I</kbd> Instrument, <kbd>V</kbd> Volume, <kbd>P</kbd> Pan, <kbd>B</kbd> Pitch Bend, <kbd>R</kbd> Reverb, <kbd>M</kbd> Modulation, <kbd>C</kbd> Chorus, <kbd>L</kbd> Track Volume or <kbd>E</kbd> Expression. The <strong>Create &rarr; Track Effect</strong> menu opens the same window on the setting you choose.</p>
 
       <figure class="screenshot" data-img="screenshots/track-effects.png">
         <img src="screenshots/track-effects.png" width="718" alt="Unified single-window Track Effects dialog with Tempo, Instrument, Volume, Stroke Up/Down, and MIDI controller sliders" />
@@ -756,23 +759,36 @@
         Select <strong>3 or more spaces</strong> on a track and right-click inside the selection (or open <strong>Edit &rarr; Fade/Slide Effect...</strong>) to automate continuous parameter sweeps across time:
       </p>
       <ul>
-        <li><strong>Controllers:</strong> Select any combination of <em>Volume</em>, <em>Pan</em>, <em>Modulation</em>, <em>Reverb</em>, and <em>Chorus</em> (range <code>0</code>–<code>127</code>), or choose <em>Pitch Bend</em> exclusively (range <code>-2400</code>–<code>+2400</code>).</li>
+        <li><strong>Controllers:</strong> Select any combination of <em>Volume</em>, <em>Pan</em>, <em>Modulation</em>, <em>Reverb</em>, and <em>Chorus</em> (range <code>0</code>–<code>127</code>), the extended <em>Track Volume</em> and <em>Expression</em>, or choose <em>Pitch Bend</em> exclusively (range <code>-2400</code>–<code>+2400</code>).</li>
         <li><strong>From &rarr; To &amp; Shape:</strong> Pick start and end values and choose a curve shape: <strong>Linear</strong> (even steps), <strong>Accel</strong> (slow start, steep finish), or <strong>Decel</strong> (fast start, smooth tail).</li>
         <li><strong>Increase Resolution (2x–10x):</strong> When no ATR exists in the selection, you can subdivide the region up to <code>10x</code> automatically so long sweeps sound silky smooth instead of stepped.</li>
         <li><strong>Additive Merging:</strong> Only spaces where the calculated controller value changes are written, and existing effects of other types on those spaces are preserved so you can layer multiple sweeps (for example, swelling Volume first and panning left-to-right afterward).</li>
       </ul>
       <p>
-        Also in the right-click selection menu, the <strong>Clear...</strong> submenu lets you erase only a specific Track Effect category (<em>Volume</em>, <em>Pan</em>, <em>Modulation</em>, <em>Reverb</em>, <em>Chorus</em>, <em>Pitch Bend</em>, <em>Tempo</em>, <em>Instrument</em>, or <em>Strokes U/D</em>), <em>All Track Effects</em>, or <em>Spaces &amp; Notes</em>.
+        Also in the right-click selection menu, the <strong>Clear...</strong> submenu lets you erase only a specific Track Effect category (<em>Volume</em>, <em>Pan</em>, <em>Modulation</em>, <em>Reverb</em>, <em>Chorus</em>, <em>Pitch Bend</em>, <em>Tempo</em>, <em>Instrument</em>, or <em>Strokes U/D</em>), an extended effect, <em>All Track Effects</em>, or <em>Spaces &amp; Notes</em>.
       </p>
 
       <figure class="screenshot" data-img="screenshots/fade-slide-effect.png">
-        <img src="screenshots/fade-slide-effect.png" width="458" alt="Fade/Slide Effect dialog showing Fade controller checkboxes, From/To inputs, Resolution Multiplier slider, and Linear/Accel/Decel shape options" />
+        <img src="screenshots/fade-slide-effect.png" width="478" alt="Fade/Slide Effect dialog showing Fade controller checkboxes, From/To inputs, Resolution Multiplier slider, and Linear/Accel/Decel shape options" />
         <div class="placeholder-box">
           <span class="ph-path">screenshots/fade-slide-effect.png</span>
           <p>Screenshot placeholder: Fade/Slide Effect window with Fade checkboxes, From/To values, Resolution slider, and Shape selector.</p>
         </div>
         <figcaption>Figure 5 — Fade/Slide Effect generates smooth automated CC or Pitch Bend sweeps across any 3+ space selection.</figcaption>
       </figure>
+    
+      <h3 id="extended-data">Extended Song Data</h3>
+      <p>
+        Downstroke can store details the original TabIt has no place for. They are kept inside the song's comments in the same format Rabit uses, so the <code>.tbt</code> file still opens in TabIt, which ignores them. Songs have none of this unless you add it, and removing it all gives you a classic <code>.tbt</code> file again.
+      </p>
+      <ul>
+        <li><strong>Sections:</strong> Name parts of the song (Intro, Verse, Chorus) under <strong>Song &rarr; Song Info &amp; Sections...</strong>. They appear as coloured flags along the top ruler, and you can jump to any of them.</li>
+        <li><strong>Song details:</strong> Year, genre, URL, copyright, extra notes and a decimal starting tempo such as <code>92.5</code>.</li>
+        <li><strong>Track details:</strong> A custom title, subtitle, colour and capo note in Track Properties. The capo is a label only and doesn't change the pitch.</li>
+        <li><strong>Track Volume (CC7) and Expression (CC11):</strong> Change a track's channel volume or swell without changing how hard notes are struck. Set them at any space, in Track Properties, or over a selection with Fade/Slide Effect.</li>
+        <li><strong>Title and colour changes:</strong> Change a track's banner title or colour from a space onward.</li>
+      </ul>
+      <p>If a song with extended data was edited in another app and its bars no longer line up, Downstroke tells you when you open it and lets you keep the data, re-anchor it to the new layout, or strip it.</p>
     </section>
 
     <!-- SECTION 6 -->
@@ -814,7 +830,7 @@
 
       <h3>Playback Modes &amp; Cursor Behavior</h3>
       <ul>
-        <li>On a Mac keyboard use the <strong>Transport</strong> menu shortcuts: <kbd>&#8679;</kbd>+<kbd>&#8984;</kbd>+<kbd>&#8617;</kbd> plays the current track, <kbd>&#8984;</kbd>+<kbd>&#8617;</kbd> plays all tracks and <kbd>&#8984;</kbd>+<kbd>.</kbd> stops (<kbd>F5</kbd>/<kbd>F6</kbd>/<kbd>F8</kbd> also work with <kbd>fn</kbd>).</li>
+        <li><kbd>&#8617;</kbd> plays the current track, <kbd>&#8984;</kbd>+<kbd>&#8617;</kbd> plays all tracks and <kbd>&#8984;</kbd>+<kbd>.</kbd> stops. The number pad's Enter key works too, and so do <kbd>F5</kbd>/<kbd>F6</kbd>/<kbd>F8</kbd> (with <kbd>fn</kbd> on a laptop).</li>
         <li><kbd>F5</kbd> plays only the currently active track from the cursor position; <kbd>F6</kbd> plays all non-muted (or soloed) tracks together; <kbd>F8</kbd> stops playback.</li>
         <li><strong>Click Guide Bar &amp; Vertical Scroll While Playing:</strong> While playing, click anywhere along the top bar-number Guide Bar to seek directly to that bar, and use the mouse wheel to scroll vertically across tracks while the playhead auto-follows horizontally. Inside the Guide Bar, the playhead segment dynamically scales to match each tick/barline mark's height for subtle beat rhythm feedback in peripheral vision, while drawing full height across track staves. When playback stops, mouse-wheel scrolling returns to your normal General Options setting.</li>
         <li>Toggle <strong>Rewind cursor when stopping playback</strong> if you want <kbd>F8</kbd> (or reaching the end of a song) to return to where you pressed Play rather than leaving the cursor at the stopped bar.</li>
@@ -852,7 +868,7 @@
           </tr>
           <tr>
             <td><strong>Colors &amp; Themes</strong></td>
-            <td>Customize all 14 canvas &amp; UI chrome colors with interactive pickers plus <strong>Copy</strong> and <strong>Paste</strong> buttons (accepts <code>#RRGGBB</code>, <code>#RGB</code>, <code>0xRRGGBB</code>, or <code>r, g, b</code> text from your clipboard). Tune Normal/Small font sizes and Horizontal Space Padding, then Save/Save As/Delete custom themes.</td>
+            <td>Customize all 14 canvas &amp; UI chrome colors with interactive pickers plus <strong>Copy</strong> and <strong>Paste</strong> buttons (accepts <code>#RRGGBB</code>, <code>#RGB</code>, <code>0xRRGGBB</code>, or <code>r, g, b</code> text from your clipboard), and turn <strong>beat subdivision lines</strong> on or off. Tune Normal/Small font sizes and Horizontal Space Padding, then Save/Save As/Delete custom themes.</td>
           </tr>
           <tr>
             <td><strong>Playback</strong></td>
@@ -909,30 +925,42 @@
           <tr><td><kbd>Space</kbd></td><td>Entry</td><td>Clear note, text, track effects, or cleanly aligned ATR slice at cursor/selection</td></tr>
           <tr><td><kbd>Backspace</kbd></td><td>Entry</td><td>Clear note or string effect at cursor</td></tr>
           <tr><td><kbd>&larr;</kbd> <kbd>&rarr;</kbd> <kbd>&uarr;</kbd> <kbd>&darr;</kbd></td><td>Navigation</td><td>Move cursor left/right by space or up/down across strings and text rows</td></tr>
-          <tr><td><kbd>PgUp</kbd> / <kbd>PgDn</kbd></td><td>Navigation</td><td>Jump backward/forward by one bar (hold <kbd>&#8679;</kbd> to extend selection)</td></tr>
+          <tr><td><kbd>PgUp</kbd> / <kbd>PgDn</kbd></td><td>Navigation</td><td>Jump backward/forward by one bar (hold <kbd>&#8679;</kbd> to extend selection). On a laptop these are <kbd>fn</kbd>+<kbd>&uarr;</kbd> / <kbd>&darr;</kbd></td></tr>
           <tr><td><kbd>Home</kbd> / <kbd>End</kbd></td><td>Navigation</td><td>Jump to start or end of active track</td></tr>
+          <tr><td><kbd>&#8963;</kbd>+<kbd>PgUp</kbd> / <kbd>PgDn</kbd></td><td>Navigation</td><td>Switch to previous / next track</td></tr>
+          <tr><td><kbd>&#8997;</kbd>+<kbd>PgUp</kbd> / <kbd>PgDn</kbd></td><td>Navigation</td><td>Jump to previous / next Staff Break (hold <kbd>&#8679;</kbd> to select)</td></tr>
+          <tr><td><kbd>&#8963;</kbd>+<kbd>Home</kbd> / <kbd>End</kbd></td><td>Navigation</td><td>Jump to first space / last note on active track (hold <kbd>&#8679;</kbd> to select)</td></tr>
           <tr><td><kbd>&#8984;</kbd>+<kbd>G</kbd></td><td>Navigation</td><td>Open Go to Bar dialog</td></tr>
           <tr><td>Drag / <kbd>&#8679;</kbd>+Arrows</td><td>Selection</td><td>Create or adjust space selection range</td></tr>
           <tr><td><kbd>&#8679;</kbd>+<kbd>PgDn</kbd></td><td>Selection</td><td>Expand active selection to All Tracks</td></tr>
           <tr><td><kbd>&#8984;</kbd>+<kbd>C</kbd> / <kbd>X</kbd> / <kbd>V</kbd></td><td>Clipboard</td><td>Copy / Cut / Paste selected spaces and track effects</td></tr>
           <tr><td><kbd>&#8984;</kbd>+<kbd>Z</kbd> / <kbd>&#8679;</kbd>+<kbd>&#8984;</kbd>+<kbd>Z</kbd></td><td>History</td><td>Undo / Redo</td></tr>
           <tr><td><kbd>Ins</kbd> / <kbd>Del</kbd></td><td>Structure</td><td>Shift notes right / left on current track (<kbd>&#8984;</kbd> shifts All Tracks)</td></tr>
-          <tr><td><kbd>&#8679;</kbd>+<kbd>Ins</kbd> / <kbd>Del</kbd></td><td>Structure</td><td>Shift bar lines right / left across song (also <kbd>Alt</kbd>+<kbd>&rarr;</kbd>/<kbd>&larr;</kbd>)</td></tr>
+          <tr><td><kbd>&#8679;</kbd>+<kbd>Ins</kbd> / <kbd>Del</kbd></td><td>Structure</td><td>Shift bar lines right / left across song (also <kbd>&#8997;</kbd>+<kbd>&rarr;</kbd>/<kbd>&larr;</kbd>)</td></tr>
+          <tr><td><kbd>&#8984;</kbd>+<kbd>&larr;</kbd> / <kbd>&rarr;</kbd></td><td>Structure</td><td>Shift notes left / right on current track (add <kbd>&#8679;</kbd> for All Tracks)</td></tr>
+          <tr><td><kbd>&#8997;</kbd>+<kbd>&#8984;</kbd>+<kbd>&larr;</kbd> / <kbd>&rarr;</kbd></td><td>Structure</td><td>Shift both notes and bar lines left / right across All Tracks</td></tr>
           <tr><td><kbd>&#8984;</kbd>+<kbd>&uarr;</kbd> / <kbd>&darr;</kbd></td><td>Structure</td><td>Move fretted note vertically to adjacent string while keeping pitch</td></tr>
           <tr><td><kbd>&#8984;</kbd>+<kbd>D</kbd></td><td>Structure</td><td>Duplicate current bar immediately after itself</td></tr>
           <tr><td><kbd>&#8984;</kbd>+<kbd>&#8679;</kbd>+<kbd>D</kbd></td><td>Structure</td><td>Copy current bar contents into next bar</td></tr>
           <tr><td><kbd>|</kbd></td><td>Bars &amp; Repeats</td><td>Toggle Bar Line at cursor</td></tr>
-          <tr><td><kbd>&#8984;</kbd>+<kbd>B</kbd></td><td>Bars &amp; Repeats</td><td>Toggle Double Bar / Staff Break</td></tr>
-          <tr><td><kbd>[</kbd> / <kbd>]</kbd></td><td>Bars &amp; Repeats</td><td>Toggle Open Repeat / Set Close Repeat jump-back count (<code>1</code>–<code>99</code>)</td></tr>
+          <tr><td><kbd>&#8984;</kbd>+<kbd>B</kbd> or <kbd>&#8963;</kbd>+<kbd>K</kbd></td><td>Bars &amp; Repeats</td><td>Toggle Double Bar / Staff Break</td></tr>
+          <tr><td><kbd>[</kbd> / <kbd>]</kbd> or <kbd>&#8963;</kbd>+<kbd>E</kbd> / <kbd>R</kbd></td><td>Bars &amp; Repeats</td><td>Toggle Open Repeat / Set Close Repeat jump-back count (<code>1</code>–<code>99</code>)</td></tr>
+          <tr><td><kbd>&#8963;</kbd>+<kbd>W</kbd></td><td>Bars &amp; Repeats</td><td>Create Alternate-Time Region from the selection</td></tr>
           <tr><td><kbd>&#8984;</kbd>+<kbd>I</kbd></td><td>Bars &amp; Repeats</td><td>Open Time at Cursor &amp; Song Duration window</td></tr>
+          <tr><td><kbd>&#8963;</kbd>+<kbd>L</kbd></td><td>Song</td><td>Open Song Info &amp; Sections</td></tr>
+          <tr><td><kbd>&#8679;</kbd>+<kbd>&#8984;</kbd>+<kbd>T</kbd> or <kbd>&#8963;</kbd>+<kbd>M</kbd></td><td>Song</td><td>Open Tempo &amp; Tap Tempo</td></tr>
           <tr><td><kbd>(</kbd> <kbd>h</kbd> <kbd>p</kbd> <kbd>b</kbd> <kbd>^</kbd> <kbd>r</kbd> <kbd>/</kbd> <kbd>\</kbd> <kbd>~</kbd> <kbd>&lt;</kbd> <kbd>{</kbd> <kbd>s</kbd> <kbd>t</kbd> <kbd>w</kbd></td><td>String FX</td><td>Toggle Soft, Hammer, Pull-Off, Bend, Bend Up, Release, Slide Up/Down, Vibrato, Harmonic, Tremolo, Slap, Tap, or Whammy</td></tr>
           <tr><td><kbd>F</kbd> / <kbd>&#8679;</kbd>+<kbd>F</kbd></td><td>Track FX</td><td>Open Track Effects at cursor (<kbd>&#8679;</kbd>+<kbd>F</kbd> pre-selects last effect)</td></tr>
+          <tr><td><kbd>&#8963;</kbd>+<kbd>T</kbd> / <kbd>I</kbd> / <kbd>H</kbd> / <kbd>Q</kbd></td><td>Track FX</td><td>Open Tempo / Instrument / Volume (Velocity) / Controller change</td></tr>
+          <tr><td><kbd>&#8963;</kbd>+<kbd>D</kbd> / <kbd>U</kbd></td><td>Track FX</td><td>Toggle Stroke Down / Stroke Up at cursor</td></tr>
           <tr><td><kbd>&#8984;</kbd>+<kbd>&#9003;</kbd></td><td>Track FX</td><td>Clear Track Effects at cursor or across selection</td></tr>
           <tr><td>Right-Click Selection</td><td>Track FX</td><td>Open Fade/Slide Effect... automation or selective Clear... submenu</td></tr>
           <tr><td><kbd>&#8984;</kbd>+<kbd>A</kbd></td><td>Tracks</td><td>Open Track Properties for active track</td></tr>
           <tr><td>Right-Click Track Text / Collapse Icon</td><td>Tracks</td><td>Hide/Show All Track Text Lines, Collapse all other tracks, or Expand All Tracks</td></tr>
           <tr><td>Right-Click Tempo Display</td><td>Control Bar</td><td>Switch between the current tempo and the song's original starting tempo (left-click edits tempo)</td></tr>
-          <tr><td><kbd>F5</kbd> / <kbd>F6</kbd> / <kbd>F8</kbd></td><td>Playback</td><td>Play Current Track / Play All Tracks / Stop Playback (click Guide Bar while playing to seek)</td></tr>
+          <tr><td><kbd>&#8617;</kbd> / <kbd>&#8984;</kbd>+<kbd>&#8617;</kbd> / <kbd>&#8984;</kbd>+<kbd>.</kbd></td><td>Playback</td><td>Play Current Track / Play All Tracks / Stop Playback (or <kbd>F5</kbd> / <kbd>F6</kbd> / <kbd>F8</kbd>; click Guide Bar while playing to seek)</td></tr>
+          <tr><td><kbd>&#8984;</kbd>+<kbd>K</kbd> or <kbd>F11</kbd></td><td>Playback</td><td>Toggle Metronome</td></tr>
+          <tr><td><kbd>F9</kbd></td><td>Playback</td><td>Toggle Rewind on Stop</td></tr>
           <tr><td><kbd>&#8984;</kbd>+<kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd></td><td>View</td><td>Zoom In (+5%) / Zoom Out (-5%) / Reset Zoom to 100% (or <kbd>&#8984;</kbd>+scroll or pinch)</td></tr>
           <tr><td><kbd>&#8984;</kbd>+<kbd>N</kbd> / <kbd>O</kbd> / <kbd>S</kbd></td><td>File</td><td>New Song / Open .tbt / Save .tbt (<kbd>&#8984;</kbd>+<kbd>&#8679;</kbd>+<kbd>S</kbd> Save As)</td></tr>
           <tr><td><kbd>&#8963;</kbd>+<kbd>Tab</kbd> / <kbd>&#8984;</kbd>+<kbd>W</kbd></td><td>Tabs</td><td>Cycle open song tabs / Close current tab (middle-click tab also closes)</td></tr>

@@ -170,6 +170,8 @@ pub struct Theme {
     pub horizontal_padding: f32,
     #[serde(default = "default_true")]
     pub draw_track_effect_box: bool,
+    #[serde(default = "default_true")]
+    pub show_subdivision_lines: bool,
 }
 
 fn default_font_normal() -> f32 {
@@ -266,6 +268,8 @@ pub struct AppOptions {
     #[serde(default)]
     pub show_window_menus: bool,
     #[serde(default = "default_true")]
+    pub modern_toolbar: bool,
+    #[serde(default = "default_true")]
     pub midi_import_detect_atrs: bool,
     #[serde(default)]
     pub midi_import_tuning_mode: MidiImportTuningMode,
@@ -281,6 +285,8 @@ pub struct AppOptions {
     pub midi_import_skip_close_stops: bool,
     #[serde(default = "default_stop_gap")]
     pub midi_import_stop_gap_spaces: u8,
+    #[serde(default)]
+    pub seen_extended_format_notice: bool,
 
     /// Loaded dynamically from `%APPDATA%\rabit\themes\*.json` (never serialized into options.json)
     #[serde(skip)]
@@ -337,6 +343,7 @@ pub fn builtin_themes() -> Vec<Theme> {
             font_small_size: 10.5,
             horizontal_padding: 4.5,
             draw_track_effect_box: true,
+            show_subdivision_lines: true,
             colors: ThemeColors {
                 background: [0x08, 0x1A, 0x24],
                 lines: [0x26, 0x52, 0x6B],
@@ -362,6 +369,7 @@ pub fn builtin_themes() -> Vec<Theme> {
             font_small_size: 10.5,
             horizontal_padding: 4.5,
             draw_track_effect_box: true,
+            show_subdivision_lines: true,
             colors: ThemeColors {
                 background: [0x0F, 0x13, 0x1A],
                 lines: [0x2A, 0x36, 0x4A],
@@ -387,6 +395,7 @@ pub fn builtin_themes() -> Vec<Theme> {
             font_small_size: 10.5,
             horizontal_padding: 4.5,
             draw_track_effect_box: true,
+            show_subdivision_lines: true,
             colors: ThemeColors {
                 background: [0xFF, 0xFF, 0xFF],
                 lines: [0xB8, 0xBF, 0xC9],
@@ -412,6 +421,7 @@ pub fn builtin_themes() -> Vec<Theme> {
             font_small_size: 10.5,
             horizontal_padding: 4.5,
             draw_track_effect_box: true,
+            show_subdivision_lines: true,
             colors: ThemeColors {
                 background: [0x14, 0x13, 0x18],
                 lines: [0x34, 0x2B, 0x38],
@@ -438,6 +448,7 @@ pub fn builtin_themes() -> Vec<Theme> {
             font_small_size: 10.5,
             horizontal_padding: 4.5,
             draw_track_effect_box: true,
+            show_subdivision_lines: true,
             colors: ThemeColors {
                 background: [0x1E, 0x1E, 0x20],
                 lines: [0x3A, 0x3A, 0x3E],
@@ -482,6 +493,7 @@ impl Default for AppOptions {
             recent_files: Vec::new(),
             debug: false,
             display_toolbar_labels: false,
+            modern_toolbar: true,
             #[cfg(target_os = "macos")]
             show_window_menus: false,
             midi_import_detect_atrs: true,
@@ -492,6 +504,7 @@ impl Default for AppOptions {
             midi_import_place_stops: true,
             midi_import_skip_close_stops: false,
             midi_import_stop_gap_spaces: 1,
+            seen_extended_format_notice: false,
             themes: builtin_themes(),
             user_tunings: Vec::new(),
         }
@@ -549,6 +562,11 @@ impl AppOptions {
     pub fn active_draw_track_effect_box(&self) -> bool {
         self.active_theme()
             .map_or(true, |t| t.draw_track_effect_box)
+    }
+
+    pub fn active_show_subdivision_lines(&self) -> bool {
+        self.active_theme()
+            .map_or(true, |t| t.show_subdivision_lines)
     }
 
     pub fn app_data_dir() -> Option<PathBuf> {

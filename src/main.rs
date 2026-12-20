@@ -9,6 +9,7 @@ mod macos;
 mod midi;
 mod midi2tab;
 mod model;
+mod rbt_ext;
 mod tbt;
 mod theme;
 mod ui;

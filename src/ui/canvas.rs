@@ -1,9 +1,9 @@
 use crate::editor::{EditorState, SelectionRange};
 use crate::midi::PlaybackShared;
 use crate::model::{
-    track_fx, track_instrument_emoji, track_instrument_name, Song, Track, MUTED_STRING,
-    STOPPED_STRING,
+    track_fx, track_instrument_emoji, Song, Track, MUTED_STRING, STOPPED_STRING,
 };
+use crate::rbt_ext::parse_hex_rgb;
 use crate::theme::{AppOptions, ThemeColors};
 use egui::{
     Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
@@ -32,12 +32,17 @@ pub enum HeaderBtnContext {
 pub struct CanvasScrollState {
     pub scroll_to_cursor: bool,
     pub pending_scroll_x: Option<f32>,
+    pub pending_scroll_y: Option<f32>,
     pub last_scroll_x: f32,
+    pub last_scroll_y: f32,
     pub last_view_grid_w: f32,
+    pub last_viewport_w: f32,
+    pub last_viewport_h: f32,
     pub last_followed_playhead: Option<usize>,
     pub context_track_idx: Option<usize>,
     pub context_header_btn: Option<HeaderBtnContext>,
     pub wheel_accum_y: f32,
+    pub suppress_wheel_tail: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -216,6 +221,7 @@ pub fn render_tab_canvas(
     let eff_color = ThemeColors::c(colors.effects);
     let fx_color = ThemeColors::c(colors.track_effects);
     let draw_fx_box = options.active_draw_track_effect_box();
+    let show_subdivisions = options.active_show_subdivision_lines();
     let (fx_box_fill, fx_box_letter, fx_box_border) =
         ThemeColors::track_effect_box_colors(colors.track_effects, colors.background);
     let playhead_color = ThemeColors::c(colors.playback_line);
@@ -326,35 +332,142 @@ pub fn render_tab_canvas(
         scroll.scroll_to_cursor = false;
     }
 
-    // Handle mouse-wheel scrolling when mouse_wheel_vertical is false and playback is stopped:
-    // - While playback is active, scroll wheel always scrolls vertically (or does nothing if everything fits).
-    // - If scroll_bar_at_a_time is enabled, step horizontally one bar at a time.
-    // - Otherwise convert vertical wheel into smooth horizontal scrolling.
-    // (Skip whenever any modal dialog is open so modal scroll areas keep vertical mouse-wheel scrolling!)
+    // Mouse-wheel axis lock (never scroll diagonally; skip when a modal dialog is open):
+    // 1. If playback is active -> ALWAYS vertical (playback controls horizontal scroll).
+    // 2. Else if mouse_wheel_vertical is ON -> ALWAYS vertical.
+    // 3. Else (mouse_wheel_vertical is OFF, playback inactive):
+    //    - Shift held -> vertical.
+    //    - No Shift -> horizontal (bar-at-a-time or smooth).
     let canvas_avail = ui.available_rect_before_wrap();
     let pointer_in_canvas = ui
         .ctx()
         .pointer_hover_pos()
         .is_some_and(|p| canvas_avail.contains(p));
-    if !playback.is_playing && !dialog_open && !options.mouse_wheel_vertical && pointer_in_canvas {
-        if options.scroll_bar_at_a_time {
-            let mut bar_steps = 0_i32;
-            let mut had_non_mod_wheel = false;
+    if !dialog_open && pointer_in_canvas {
+        let (ctrl_or_cmd, shift_held, has_fresh_wheel) = ui.ctx().input(|i| {
+            let has_ev = i
+                .events
+                .iter()
+                .any(|ev| matches!(ev, egui::Event::MouseWheel { .. }));
+            (
+                i.modifiers.ctrl || i.modifiers.command,
+                i.modifiers.shift,
+                has_ev || i.raw_scroll_delta.length_sq() > 0.0001,
+            )
+        });
+
+        if ctrl_or_cmd {
+            // Ctrl/Cmd + Wheel is reserved for zooming in mod.rs; never scroll the canvas.
             ui.ctx().input_mut(|i| {
-                let no_mods = !i.modifiers.ctrl && !i.modifiers.command && !i.modifiers.shift;
-                if no_mods {
+                i.smooth_scroll_delta = Vec2::ZERO;
+                i.raw_scroll_delta = Vec2::ZERO;
+            });
+            scroll.wheel_accum_y = 0.0;
+        } else {
+            if has_fresh_wheel && !shift_held {
+                scroll.suppress_wheel_tail = false;
+            }
+            let want_vertical =
+                playback.is_playing || options.mouse_wheel_vertical || shift_held;
+
+            let pick_dominant = |d: Vec2| -> f32 {
+                if d.y.abs() >= d.x.abs() {
+                    d.y
+                } else {
+                    d.x
+                }
+            };
+
+            if want_vertical {
+                scroll.wheel_accum_y = 0.0;
+                if shift_held {
+                    // egui::ScrollArea swaps vertical wheel deltas into horizontal whenever
+                    // modifiers.shift is true. Apply vertical delta directly via pending_scroll_y
+                    // and zero ScrollArea's wheel deltas so Shift+Wheel scrolls strictly vertically
+                    // without breaking Shift+Click selection inside the canvas.
+                    let mut vy = 0.0_f32;
+                    ui.ctx().input_mut(|i| {
+                        vy = pick_dominant(i.raw_scroll_delta);
+                        if vy.abs() < 0.01 {
+                            for ev in &i.events {
+                                if let egui::Event::MouseWheel { unit, delta, .. } = ev {
+                                    let d = pick_dominant(*delta);
+                                    vy += match unit {
+                                        egui::MouseWheelUnit::Line => d * 40.0,
+                                        egui::MouseWheelUnit::Page => d * 240.0,
+                                        egui::MouseWheelUnit::Point => d,
+                                    };
+                                }
+                            }
+                        }
+                        i.smooth_scroll_delta = Vec2::ZERO;
+                        i.raw_scroll_delta = Vec2::ZERO;
+                        for ev in &mut i.events {
+                            if let egui::Event::MouseWheel { delta, .. } = ev {
+                                *delta = Vec2::ZERO;
+                            }
+                        }
+                    });
+                    if vy.abs() > 0.01 {
+                        scroll.suppress_wheel_tail = true;
+                        let view_h = scroll.last_viewport_h.max(canvas_avail.height());
+                        let max_scroll_y = (total_h - view_h).max(0.0);
+                        let cur_y = scroll
+                            .pending_scroll_y
+                            .unwrap_or(scroll.last_scroll_y)
+                            .clamp(0.0, max_scroll_y);
+                        scroll.pending_scroll_y = Some((cur_y - vy).clamp(0.0, max_scroll_y));
+                    }
+                } else if scroll.suppress_wheel_tail {
+                    ui.ctx().input_mut(|i| {
+                        if i.smooth_scroll_delta.length_sq() < 0.01 {
+                            scroll.suppress_wheel_tail = false;
+                        }
+                        i.smooth_scroll_delta = Vec2::ZERO;
+                        i.raw_scroll_delta = Vec2::ZERO;
+                    });
+                } else {
+                    // Strictly vertical: keep dominant axis in Y and force X = 0.
+                    ui.ctx().input_mut(|i| {
+                        for ev in &mut i.events {
+                            if let egui::Event::MouseWheel { delta, .. } = ev {
+                                *delta = Vec2::new(0.0, pick_dominant(*delta));
+                            }
+                        }
+                        i.smooth_scroll_delta =
+                            Vec2::new(0.0, pick_dominant(i.smooth_scroll_delta));
+                        i.raw_scroll_delta = Vec2::new(0.0, pick_dominant(i.raw_scroll_delta));
+                    });
+                }
+            } else if scroll.suppress_wheel_tail {
+                scroll.wheel_accum_y = 0.0;
+                ui.ctx().input_mut(|i| {
+                    if i.smooth_scroll_delta.length_sq() < 0.01 {
+                        scroll.suppress_wheel_tail = false;
+                    }
+                    i.smooth_scroll_delta = Vec2::ZERO;
+                    i.raw_scroll_delta = Vec2::ZERO;
+                });
+            } else if options.scroll_bar_at_a_time {
+                // Horizontal bar-at-a-time: always zero ScrollArea wheel deltas so leftover
+                // vertical/horizontal smooth momentum cannot trigger diagonal scrolling.
+                let mut bar_steps = 0_i32;
+                let mut had_wheel_ev = false;
+                ui.ctx().input_mut(|i| {
                     for ev in &mut i.events {
-                        if let egui::Event::MouseWheel { unit, delta, modifiers } = ev {
+                        if let egui::Event::MouseWheel {
+                            unit,
+                            delta,
+                            modifiers,
+                        } = ev
+                        {
                             if !modifiers.ctrl && !modifiers.command && !modifiers.shift {
-                                let primary_delta = if delta.y.abs() >= delta.x.abs() {
-                                    delta.y
-                                } else {
-                                    delta.x
-                                };
+                                let primary_delta = pick_dominant(*delta);
                                 if primary_delta.abs() > 0.0 {
-                                    had_non_mod_wheel = true;
+                                    had_wheel_ev = true;
                                     match unit {
-                                        egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => {
+                                        egui::MouseWheelUnit::Line
+                                        | egui::MouseWheelUnit::Page => {
                                             bar_steps += if primary_delta < 0.0 { 1 } else { -1 };
                                         }
                                         egui::MouseWheelUnit::Point => {
@@ -374,90 +487,77 @@ pub fn render_tab_canvas(
                             }
                         }
                     }
-                    if !had_non_mod_wheel {
-                        let fallback_delta = if i.raw_scroll_delta.y.abs() >= i.raw_scroll_delta.x.abs() {
-                            i.raw_scroll_delta.y
-                        } else {
-                            i.raw_scroll_delta.x
-                        };
+                    if !had_wheel_ev {
+                        let fallback_delta = pick_dominant(i.raw_scroll_delta);
                         if fallback_delta.abs() > 0.01 {
                             bar_steps += if fallback_delta < 0.0 { 1 } else { -1 };
                         }
                     }
-                    // Always clear multi-frame smooth-scroll momentum when handling
-                    // horizontal bar-by-bar wheel scrolling so leftover vertical
-                    // delta from subsequent frames cannot cause diagonal scrolling.
                     i.smooth_scroll_delta = Vec2::ZERO;
                     i.raw_scroll_delta = Vec2::ZERO;
-                }
-            });
+                });
 
-            if bar_steps != 0 {
-                let bars = editor.song.sorted_bar_starts();
-                if !bars.is_empty() {
-                    let max_scroll_x = (total_w - ui.available_width()).max(0.0);
-                    let snap_for_bar = |b_plain: usize| -> f32 {
-                        if b_plain == 0 {
-                            0.0
-                        } else {
-                            (time_grid.plain_col_x(b_plain) - 12.0 * zoom).clamp(0.0, max_scroll_x)
-                        }
-                    };
-                    let mut cur_x = scroll
-                        .pending_scroll_x
-                        .unwrap_or(scroll.last_scroll_x)
-                        .clamp(0.0, max_scroll_x);
-                    if bar_steps > 0 {
-                        for _ in 0..bar_steps {
-                            if let Some(&next_b) = bars.iter().find(|&&b| snap_for_bar(b) > cur_x + 2.0) {
-                                cur_x = snap_for_bar(next_b);
-                            }
-                        }
-                    } else {
-                        for _ in 0..(-bar_steps) {
-                            if let Some(&prev_b) = bars.iter().rfind(|&&b| snap_for_bar(b) < cur_x - 2.0) {
-                                cur_x = snap_for_bar(prev_b);
+                if bar_steps != 0 {
+                    let bars = editor.song.sorted_bar_starts();
+                    if !bars.is_empty() {
+                        let view_w = scroll.last_viewport_w.max(ui.available_width());
+                        let max_scroll_x = (total_w - view_w).max(0.0);
+                        let snap_for_bar = |b_plain: usize| -> f32 {
+                            if b_plain == 0 {
+                                0.0
                             } else {
-                                cur_x = 0.0;
+                                (time_grid.plain_col_x(b_plain) - 12.0 * zoom)
+                                    .clamp(0.0, max_scroll_x)
+                            }
+                        };
+                        let mut cur_x = scroll
+                            .pending_scroll_x
+                            .unwrap_or(scroll.last_scroll_x)
+                            .clamp(0.0, max_scroll_x);
+                        if bar_steps > 0 {
+                            for _ in 0..bar_steps {
+                                if let Some(&next_b) =
+                                    bars.iter().find(|&&b| snap_for_bar(b) > cur_x + 2.0)
+                                {
+                                    cur_x = snap_for_bar(next_b);
+                                }
+                            }
+                        } else {
+                            for _ in 0..(-bar_steps) {
+                                if let Some(&prev_b) =
+                                    bars.iter().rfind(|&&b| snap_for_bar(b) < cur_x - 2.0)
+                                {
+                                    cur_x = snap_for_bar(prev_b);
+                                } else {
+                                    cur_x = 0.0;
+                                }
                             }
                         }
+                        scroll.pending_scroll_x = Some(cur_x);
                     }
-                    scroll.pending_scroll_x = Some(cur_x);
                 }
-            }
-        } else {
-            ui.ctx().input_mut(|i| {
-                if !i.modifiers.ctrl && !i.modifiers.command && !i.modifiers.shift {
+            } else {
+                // Smooth horizontal scrolling: keep dominant axis in X and force Y = 0.
+                scroll.wheel_accum_y = 0.0;
+                ui.ctx().input_mut(|i| {
                     for ev in &mut i.events {
-                        if let egui::Event::MouseWheel {
-                            delta, modifiers, ..
-                        } = ev
-                        {
-                            if !modifiers.ctrl
-                                && !modifiers.command
-                                && !modifiers.shift
-                                && delta.y.abs() > 0.0
-                            {
-                                delta.x += delta.y;
-                                delta.y = 0.0;
-                            }
+                        if let egui::Event::MouseWheel { delta, .. } = ev {
+                            *delta = Vec2::new(pick_dominant(*delta), 0.0);
                         }
                     }
-                    if i.smooth_scroll_delta.y.abs() > 0.0 {
-                        i.smooth_scroll_delta.x += i.smooth_scroll_delta.y;
-                        i.smooth_scroll_delta.y = 0.0;
-                    }
-                    if i.raw_scroll_delta.y.abs() > 0.0 {
-                        i.raw_scroll_delta.x += i.raw_scroll_delta.y;
-                        i.raw_scroll_delta.y = 0.0;
-                    }
-                }
-            });
+                    i.smooth_scroll_delta =
+                        Vec2::new(pick_dominant(i.smooth_scroll_delta), 0.0);
+                    i.raw_scroll_delta = Vec2::new(pick_dominant(i.raw_scroll_delta), 0.0);
+                });
+            }
         }
     }
 
     if let Some(target_x) = scroll.pending_scroll_x.take() {
         scroll_area = scroll_area.horizontal_scroll_offset(target_x.max(0.0));
+    }
+    if let Some(target_y) = scroll.pending_scroll_y.take() {
+        scroll_area = scroll_area.vertical_scroll_offset(target_y.max(0.0));
     }
 
     let mut hovered_note_tip: Option<(Rect, String)> = None;
@@ -523,6 +623,11 @@ pub fn render_tab_canvas(
         let mut toggle_solo: Option<usize> = None;
         let mut toggle_hide_text: Option<usize> = None;
         let mut toggle_collapse: Option<usize> = None;
+        let active_plain = editor
+            .song
+            .tracks
+            .get(editor.cursor.track_idx)
+            .map_or(0, |t| t.track_space_to_plain(editor.cursor.space_idx));
 
         // 2. Track Rows (string lines, notes, text, effects, inline M/S/Text/Eye + title)
         for tl in &layouts {
@@ -562,21 +667,23 @@ pub fn render_tab_canvas(
                     );
                 }
 
-                // Subtle beat subdivision lines aligned to note centers
-                for plain_sp in vis_start_col..=vis_end_col {
-                    let is_bar = editor.song.bar_lines.contains_key(&plain_sp);
-                    let bar_start = bars.iter().copied().rfind(|&b| b <= plain_sp).unwrap_or(0);
-                    let pos_in_bar = plain_sp.saturating_sub(bar_start);
-                    if !is_bar && pos_in_bar % 4 == 0 {
-                        let x = grid_origin_x
-                            + time_grid.plain_col_x(plain_sp)
-                            + time_grid.plain_col_w(plain_sp) * 0.5;
-                        let top_y = origin.y + tl.string_ys.first().copied().unwrap_or(tl.y_top);
-                        let bot_y = origin.y + tl.string_ys.last().copied().unwrap_or(tl.y_bottom);
-                        body_painter.line_segment(
-                            [Pos2::new(x, top_y), Pos2::new(x, bot_y)],
-                            Stroke::new(1.0_f32, ThemeColors::ca(colors.lines, 90)),
-                        );
+                // Subtle beat subdivision lines aligned to note centers (per-theme toggle)
+                if show_subdivisions {
+                    for plain_sp in vis_start_col..=vis_end_col {
+                        let is_bar = editor.song.bar_lines.contains_key(&plain_sp);
+                        let bar_start = bars.iter().copied().rfind(|&b| b <= plain_sp).unwrap_or(0);
+                        let pos_in_bar = plain_sp.saturating_sub(bar_start);
+                        if !is_bar && pos_in_bar % 4 == 0 {
+                            let x = grid_origin_x
+                                + time_grid.plain_col_x(plain_sp)
+                                + time_grid.plain_col_w(plain_sp) * 0.5;
+                            let top_y = origin.y + tl.string_ys.first().copied().unwrap_or(tl.y_top);
+                            let bot_y = origin.y + tl.string_ys.last().copied().unwrap_or(tl.y_bottom);
+                            body_painter.line_segment(
+                                [Pos2::new(x, top_y), Pos2::new(x, bot_y)],
+                                Stroke::new(1.0_f32, ThemeColors::ca(colors.lines, 90)),
+                            );
+                        }
                     }
                 }
 
@@ -795,64 +902,183 @@ pub fn render_tab_canvas(
                         }
                     }
 
-                    // Track effects row below staff
-                    if let Some(effs) = tr.track_effects.get(&sp_idx) {
-                        if !effs.is_empty() {
-                            let sym = if effs.len() > 1 { '+' } else { effs[0].letter() };
-                            let fx_center = Pos2::new(cell_x, origin.y + tl.fx_y);
-                            let fx_rect = Rect::from_center_size(
-                                fx_center,
-                                Vec2::new((sp_l.w - 3.0).clamp(11.0 * zoom, 15.0 * zoom), fx_row_h - 2.0),
+                    // Track effects row below staff (base TabIt + Rabit extended events)
+                    let base_effs = tr
+                        .track_effects
+                        .get(&sp_idx)
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    let plain = tr.track_space_to_plain(sp_idx);
+                    let is_ext_anchor = tr.plain_to_track_space(plain) == sp_idx;
+                    let ext_count = if is_ext_anchor {
+                        tr.ext_event_count_at(plain)
+                    } else {
+                        0
+                    };
+                    let total_fx_count = base_effs.len() + ext_count;
+                    if total_fx_count > 0 {
+                        let sym = if total_fx_count > 1 {
+                            '+'
+                        } else if !base_effs.is_empty() {
+                            base_effs[0].letter()
+                        } else {
+                            tr.ext_single_letter_at(plain).unwrap_or('+')
+                        };
+                        let fx_center = Pos2::new(cell_x, origin.y + tl.fx_y);
+                        let fx_rect = Rect::from_center_size(
+                            fx_center,
+                            Vec2::new(
+                                (sp_l.w - 3.0).clamp(11.0 * zoom, 15.0 * zoom),
+                                fx_row_h - 2.0,
+                            ),
+                        );
+                        let ext_accent = if ext_count > 0 {
+                            Some(
+                                tr.ext_colors
+                                    .get(&plain)
+                                    .and_then(|hex| parse_hex_rgb(hex))
+                                    .map(|[r, g, b]| Color32::from_rgb(r, g, b))
+                                    .unwrap_or(accent_color),
+                            )
+                        } else {
+                            None
+                        };
+                        if draw_fx_box {
+                            body_painter.rect_filled(fx_rect, CornerRadius::same(2), fx_box_fill);
+                        }
+                        if let Some(ext_col) = ext_accent {
+                            let wash_rect = if draw_fx_box {
+                                fx_rect.shrink(1.0)
+                            } else {
+                                fx_rect
+                            };
+                            let top_tint = Color32::from_rgba_unmultiplied(
+                                ext_col.r(),
+                                ext_col.g(),
+                                ext_col.b(),
+                                8,
                             );
-                            if draw_fx_box {
-                                body_painter.rect(
-                                    fx_rect,
-                                    CornerRadius::same(2),
-                                    fx_box_fill,
-                                    Stroke::new(1.0_f32, fx_box_border),
-                                    StrokeKind::Inside,
-                                );
-                            }
-                            body_painter.text(
-                                fx_center,
-                                Align2::CENTER_CENTER,
-                                sym.to_string(),
-                                FontId::monospace(small_font),
-                                if draw_fx_box { fx_box_letter } else { fx_color },
+                            let bot_tint = Color32::from_rgba_unmultiplied(
+                                ext_col.r(),
+                                ext_col.g(),
+                                ext_col.b(),
+                                56,
                             );
+                            let mut wash = egui::Mesh::default();
+                            wash.vertices.push(egui::epaint::Vertex {
+                                pos: wash_rect.left_top(),
+                                uv: egui::epaint::WHITE_UV,
+                                color: top_tint,
+                            });
+                            wash.vertices.push(egui::epaint::Vertex {
+                                pos: wash_rect.right_top(),
+                                uv: egui::epaint::WHITE_UV,
+                                color: top_tint,
+                            });
+                            wash.vertices.push(egui::epaint::Vertex {
+                                pos: wash_rect.right_bottom(),
+                                uv: egui::epaint::WHITE_UV,
+                                color: bot_tint,
+                            });
+                            wash.vertices.push(egui::epaint::Vertex {
+                                pos: wash_rect.left_bottom(),
+                                uv: egui::epaint::WHITE_UV,
+                                color: bot_tint,
+                            });
+                            wash.add_triangle(0, 1, 2);
+                            wash.add_triangle(0, 2, 3);
+                            body_painter.add(egui::Shape::mesh(wash));
+                        }
+                        if draw_fx_box {
+                            body_painter.rect_stroke(
+                                fx_rect,
+                                CornerRadius::same(2),
+                                Stroke::new(1.0_f32, fx_box_border),
+                                StrokeKind::Inside,
+                            );
+                        }
+                        body_painter.text(
+                            fx_center,
+                            Align2::CENTER_CENTER,
+                            sym.to_string(),
+                            FontId::monospace(small_font),
+                            if draw_fx_box { fx_box_letter } else { fx_color },
+                        );
+                        if let Some(ext_col) = ext_accent {
+                            let inset = if draw_fx_box { 1.0 } else { 0.0 };
+                            let pip = (4.5 * zoom).clamp(3.5, 5.5);
+                            let r = fx_rect.right() - inset;
+                            let t = fx_rect.top() + inset;
+                            let mut tri = egui::Mesh::default();
+                            tri.vertices.push(egui::epaint::Vertex {
+                                pos: Pos2::new(r - pip, t),
+                                uv: egui::epaint::WHITE_UV,
+                                color: ext_col,
+                            });
+                            tri.vertices.push(egui::epaint::Vertex {
+                                pos: Pos2::new(r, t),
+                                uv: egui::epaint::WHITE_UV,
+                                color: ext_col,
+                            });
+                            tri.vertices.push(egui::epaint::Vertex {
+                                pos: Pos2::new(r, t + pip),
+                                uv: egui::epaint::WHITE_UV,
+                                color: ext_col,
+                            });
+                            tri.add_triangle(0, 1, 2);
+                            body_painter.add(egui::Shape::mesh(tri));
+                        }
 
-                            if tl.expand_t > 0.5 {
-                                let tip = effs
-                                    .iter()
-                                    .map(|e| e.describe())
-                                    .collect::<Vec<_>>()
-                                    .join("\n");
-                                ui.interact(
-                                    fx_rect.expand(3.0),
-                                    egui::Id::new(("fx_tip", tl.track_idx, sp_idx)),
-                                    egui::Sense::hover(),
-                                )
-                                .on_hover_text(tip);
+                        if tl.expand_t > 0.5 {
+                            let mut tip_lines: Vec<String> =
+                                base_effs.iter().map(|e| e.describe()).collect();
+                            if is_ext_anchor && ext_count > 0 {
+                                tip_lines.extend(tr.ext_event_descriptions_at(plain));
                             }
+                            let tip = tip_lines.join("\n");
+                            ui.interact(
+                                fx_rect.expand(3.0),
+                                egui::Id::new(("fx_tip", tl.track_idx, sp_idx)),
+                                egui::Sense::hover(),
+                            )
+                            .on_hover_text(tip);
                         }
                     }
                 }
             }
 
-            // Sticky track header: Mute + Solo + HideText + Collapse icons | Track N · Instrument · Ch · Vol
+            // Sticky track header: Mute + Solo + HideText + Collapse icons | Track N · Title · Ch · Vol
             let hdr_left = (clip.left() + gutter_w + 6.0 * zoom).max(grid_origin_x + 4.0);
             let hdr_y = origin.y + tl.y_top + track_header_h * 0.5;
             let ch_zero = ch_map.get(tl.track_idx).copied().unwrap_or(0);
             let ch_disp = ch_zero + 1;
             let instr_emoji = track_instrument_emoji(tr, ch_zero == 9);
-            let instr_name = track_instrument_name(tr, ch_zero == 9);
+            let eff_title = tr.effective_title_at(active_plain, ch_zero == 9);
+            let sub_suffix = tr
+                .ext_subtitle
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| format!(" ({s})"))
+                .unwrap_or_default();
+            let capo_suffix = tr
+                .capo
+                .filter(|&c| c > 0)
+                .map(|c| format!(" · Capo {c}"))
+                .unwrap_or_default();
+            let ext_track_rgb = tr
+                .effective_color_at(active_plain)
+                .and_then(parse_hex_rgb)
+                .map(|[r, g, b]| Color32::from_rgb(r, g, b));
             let hdr_text = format!(
-                "{} Track {} · {} · Ch {} · Vol {}{}{}",
+                "{} Track {} · {}{} · Ch {} · Vol {}{}{}{}",
                 instr_emoji,
                 tl.track_idx + 1,
-                instr_name,
+                eff_title,
+                sub_suffix,
                 ch_disp,
                 tr.volume,
+                capo_suffix,
                 if tr.ui_muted { " [MUTED]" } else { "" },
                 if tr.ui_solo { " [SOLO]" } else { "" },
             );
@@ -888,6 +1114,23 @@ pub fn render_tab_canvas(
                 Pos2::new(text_x + hdr_galley.size().x + 6.0 * zoom, origin.y + tl.y_top + track_header_h),
             );
             painter.rect_filled(hdr_bg, CornerRadius::ZERO, bg_color);
+            if let Some(tr_rgb) = ext_track_rgb {
+                painter.rect_filled(
+                    Rect::from_min_max(
+                        Pos2::new(hdr_bg.left(), hdr_bg.top() + 1.0),
+                        Pos2::new(hdr_bg.left() + 3.0 * zoom, hdr_bg.bottom() - 1.0),
+                    ),
+                    CornerRadius::ZERO,
+                    tr_rgb,
+                );
+                painter.line_segment(
+                    [
+                        Pos2::new(text_x, hdr_bg.bottom() - 1.0),
+                        Pos2::new(hdr_bg.right() - 4.0 * zoom, hdr_bg.bottom() - 1.0),
+                    ],
+                    Stroke::new(1.5_f32, tr_rgb),
+                );
+            }
 
             let m_bg = if tr.ui_muted {
                 [185, 65, 65]
@@ -1204,6 +1447,62 @@ pub fn render_tab_canvas(
                     ThemeColors::ca(colors.tuning_text, 220),
                 );
             }
+        }
+
+        // Extended Format section markers along the top ruler
+        for sec in &editor.song.sections {
+            if sec.space > editor.song.plain_space_count {
+                continue;
+            }
+            let sec_x = grid_origin_x + time_grid.plain_col_x(sec.space);
+            if sec_x < clip.left() + gutter_w - 4.0 || sec_x > clip.right() + 4.0 {
+                continue;
+            }
+            let sec_col = sec
+                .color
+                .as_deref()
+                .and_then(parse_hex_rgb)
+                .map(|[r, g, b]| Color32::from_rgb(r, g, b))
+                .unwrap_or(accent_color);
+            let at_bar = editor.song.bar_lines.contains_key(&sec.space);
+            let label_x = if at_bar {
+                sec_x + 22.0 * zoom
+            } else {
+                sec_x + 4.0 * zoom
+            };
+            let sec_galley = painter.layout_no_wrap(
+                sec.name.clone(),
+                FontId::proportional((small_font * 0.92).max(8.5)),
+                sec_col,
+            );
+            let flag_rect = Rect::from_min_max(
+                Pos2::new(label_x - 3.0, ruler_rect.top() + 2.0),
+                Pos2::new(label_x + sec_galley.size().x + 3.0, ruler_rect.top() + ruler_h * 0.62),
+            );
+            painter.rect_filled(
+                flag_rect,
+                CornerRadius::same(2),
+                Color32::from_rgba_unmultiplied(sec_col.r(), sec_col.g(), sec_col.b(), 34),
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(flag_rect.left(), flag_rect.top()),
+                    Pos2::new(flag_rect.right(), flag_rect.top()),
+                ],
+                Stroke::new(2.0_f32, sec_col),
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(sec_x, ruler_rect.top()),
+                    Pos2::new(sec_x, ruler_rect.bottom()),
+                ],
+                Stroke::new(1.2_f32, sec_col),
+            );
+            painter.galley(
+                Pos2::new(label_x, flag_rect.center().y - sec_galley.size().y * 0.5),
+                sec_galley,
+                sec_col,
+            );
         }
 
         // Subdivision ticks driven by the active track's spaces (including ATR notches)
@@ -1648,6 +1947,32 @@ pub fn render_tab_canvas(
                                     }
                                 }
                                 ui.separator();
+                                ui.weak("Rabit Extended");
+                                let ext_fx_choices: &[(&str, &[u16])] = &[
+                                    ("Track Volume (CC7)", &[track_fx::EXT_CC7]),
+                                    ("Expression (CC11)", &[track_fx::EXT_CC11]),
+                                    ("Track Title Changes", &[track_fx::EXT_TITLE]),
+                                    ("Track Color Changes", &[track_fx::EXT_COLOR]),
+                                ];
+                                for &(lbl, ids) in ext_fx_choices {
+                                    if ui.button(lbl).clicked() {
+                                        editor.clear_specific_track_effects_in_selection(ids, lbl);
+                                        ui.close_menu();
+                                    }
+                                }
+                                if ui.button("All Extended Effects").clicked() {
+                                    editor.clear_specific_track_effects_in_selection(
+                                        &[
+                                            track_fx::EXT_CC7,
+                                            track_fx::EXT_CC11,
+                                            track_fx::EXT_TITLE,
+                                            track_fx::EXT_COLOR,
+                                        ],
+                                        "All Extended Effects",
+                                    );
+                                    ui.close_menu();
+                                }
+                                ui.separator();
                                 if ui.button("All Track Effects").clicked() {
                                     editor.clear_track_effects_at_cursor_or_selection();
                                     ui.close_menu();
@@ -1829,7 +2154,10 @@ pub fn render_tab_canvas(
     let cur_scroll_x = scroll_out.state.offset.x;
     let view_grid_w = (scroll_out.inner_rect.width() - gutter_w).max(120.0);
     scroll.last_scroll_x = cur_scroll_x;
+    scroll.last_scroll_y = scroll_out.state.offset.y;
     scroll.last_view_grid_w = view_grid_w;
+    scroll.last_viewport_w = scroll_out.inner_rect.width().max(120.0);
+    scroll.last_viewport_h = scroll_out.inner_rect.height().max(80.0);
 
     if playback.is_playing {
         if scroll.last_followed_playhead != Some(playback.current_plain_space) {
