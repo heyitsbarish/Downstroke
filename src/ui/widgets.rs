@@ -178,9 +178,10 @@ fn render_modern_title_bar(
         if close_resp.clicked() {
             closed = true;
         }
+        // macOS centres window titles; the close dot stays on the left.
         ui.painter().text(
-            Pos2::new(hdr_rect.left() + 36.0, hdr_rect.center().y),
-            Align2::LEFT_CENTER,
+            hdr_rect.center(),
+            Align2::CENTER_CENTER,
             title,
             FontId::proportional(13.0),
             palette.text,
