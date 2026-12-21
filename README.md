@@ -26,7 +26,8 @@ It is maintained independently by Barish Rocco Madanoglu, and picks up new featu
 ## Features from Rabit
 
 - **Full TabIt (`.tbt`) compatibility** - Reads and writes files that still open in the original TabIt.
-- **MIDI import** - Turn a MIDI file into a new song, or add chosen tracks to the song you have open. It works out playable strings and frets for you, and tells you if a note had to be dropped.
+- **MIDI import** - Turn a MIDI file into a new song, or add chosen tracks to the song you have open. It works out playable strings and frets for you, keeps hand movement and ringing strings in mind, can merge duplicate tracks and drums, adds soft notes and triplets where they fit, and tells you if a note had to be dropped.
+- **Up to 8 strings** - Tracks can have 8 strings, and still open, play and save in TabIt.
 - **Smart copy and paste** - Paste between tracks with different tunings or string counts and keep the same pitches.
 - **Fades and slides** - Write volume, pan, modulation, reverb, chorus or pitch bend changes across a selection, with linear, accelerating or decelerating curves.
 - **Sections and song details** - Mark the intro, verse and chorus on the ruler, and add a genre, year or decimal tempo. Songs still open in TabIt.
@@ -34,6 +35,8 @@ It is maintained independently by Barish Rocco Madanoglu, and picks up new featu
 - **Tabs** - Keep several songs open and reorder them like browser tabs.
 - **Track controls** - Headers stay in view as you scroll. Mute, solo or collapse any track.
 - **Themes** - Change every colour, and share themes as small files.
+- **Quicker settings** - Search the instrument lists as you type, see tunings with flats like TabIt, set how long note previews play, and preview ASCII tab exports in a window you can resize.
+- **Repeats like TabIt** - Open and close repeats sit at the start and end of the bar you're in, show a tick in the Create menu, and the same shortcut removes them.
 
 ## More screenshots
 

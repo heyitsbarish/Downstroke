@@ -3,6 +3,7 @@ pub mod dialogs;
 #[cfg(target_os = "macos")]
 pub mod mac_menu;
 #[cfg(target_os = "macos")]
+pub mod mac_widgets;
 pub mod widgets;
 
 use crate::editor::{EditorState, FadeShape, MidiExistingPlacement, PastePrep, PlayWhileEditingMode};
@@ -101,6 +102,7 @@ pub struct RabitApp {
     pub midi: MidiEngine,
     pub dialog: ActiveDialog,
     pub logo_tex: Option<egui::TextureHandle>,
+    pub logo_anim: LogoAnim,
     last_theme_name: String,
     last_window_title: String,
     status_time_cache: Option<((u64, u64, u64, bool, u16), (u64, u64, u16))>,
@@ -115,6 +117,9 @@ pub struct RabitApp {
     playback_start_pos: Option<(usize, usize)>,
     was_playing: bool,
     allow_close: bool,
+    #[allow(dead_code)]
+    win_v_was_down: bool,
+    paste_event_suppress_until: Option<Instant>,
     _ipc_handle: Option<IpcPrimaryHandle>,
     ipc_rx: Option<mpsc::Receiver<IpcCommand>>,
     #[cfg(target_os = "macos")]
@@ -165,10 +170,13 @@ impl RabitApp {
             playback_start_pos: None,
             was_playing: false,
             allow_close: false,
+            win_v_was_down: false,
+            paste_event_suppress_until: None,
             options,
             midi,
             dialog: ActiveDialog::None,
             logo_tex,
+            logo_anim: LogoAnim::default(),
             _ipc_handle: ipc_handle,
             ipc_rx,
             #[cfg(target_os = "macos")]
@@ -842,6 +850,22 @@ impl RabitApp {
         };
     }
 
+    pub(super) fn handle_repeat_close_action(&mut self) {
+        let state = self.current_editor().cursor_close_repeat_bar();
+        match state {
+            None => {
+                self.current_editor_mut().status_notice =
+                    Some("No bar line after cursor. Add a bar line first.".to_string());
+            }
+            Some((_pos, true, _cnt)) => {
+                self.current_editor_mut().set_close_repeat(None);
+            }
+            Some((_pos, false, _cnt)) => {
+                self.dialog = ActiveDialog::RepeatClose { count: 1 };
+            }
+        }
+    }
+
     fn open_track_effects(&mut self, quick_last: bool) {
         self.open_track_effects_with_focus(quick_last, TrackEffectFocus::None);
     }
@@ -1387,6 +1411,24 @@ impl RabitApp {
     }
 
     fn handle_global_shortcuts(&mut self, ctx: &Context) {
+        // egui-winit 0.31 swallows Ctrl+V (no Key::V event and no Event::Paste) whenever the OS
+        // clipboard is empty or holds non-text (e.g. an image). Detect the physical V edge on
+        // Windows so pasting Rabit's internal note clipboard always works reliably.
+        #[cfg(target_os = "windows")]
+        let win_v_edge = {
+            #[link(name = "user32")]
+            extern "system" {
+                fn GetAsyncKeyState(v_key: i32) -> i16;
+            }
+            const VK_V: i32 = 0x56;
+            let v_down = unsafe { (GetAsyncKeyState(VK_V) as u16 & 0x8000) != 0 };
+            let edge = v_down && !self.win_v_was_down;
+            self.win_v_was_down = v_down;
+            edge
+        };
+        #[cfg(not(target_os = "windows"))]
+        let win_v_edge = false;
+
         let dialog_open = !matches!(self.dialog, ActiveDialog::None);
         if dialog_open {
             if matches!(self.dialog, ActiveDialog::Error(_))
@@ -1409,6 +1451,7 @@ impl RabitApp {
         let ctrl = mods.ctrl || mods.command;
         let shift = mods.shift;
         let alt = mods.alt;
+        let focused = ctx.input(|i| i.focused);
         let key_del_or_ins = ctx.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Insert));
 
         let mut want_cut = false;
@@ -1451,7 +1494,17 @@ impl RabitApp {
             self.current_editor_mut().copy(false);
             return;
         }
-        if want_paste || (ctrl && ctx.input(|i| i.key_pressed(Key::V))) {
+        let hw_paste = win_v_edge && ctrl && !alt && focused;
+        let now = Instant::now();
+        let paste_suppressed = self
+            .paste_event_suppress_until
+            .is_some_and(|until| now < until);
+        if hw_paste {
+            self.paste_event_suppress_until = Some(now + Duration::from_millis(80));
+            self.trigger_paste();
+            return;
+        }
+        if !paste_suppressed && (want_paste || (ctrl && ctx.input(|i| i.key_pressed(Key::V)))) {
             self.trigger_paste();
             return;
         }
@@ -1575,18 +1628,7 @@ impl RabitApp {
                 return;
             }
             if ctx.input(|i| i.key_pressed(Key::R)) {
-                let init_cnt = {
-                    let ed = self.current_editor();
-                    let plain = ed
-                        .current_track()
-                        .map_or(0, |t| t.track_space_to_plain(ed.cursor.space_idx));
-                    ed.song
-                        .bar_lines
-                        .get(&plain)
-                        .filter(|b| b.is_close_repeat && b.repeat_count >= 1)
-                        .map_or(1, |b| b.repeat_count)
-                };
-                self.dialog = ActiveDialog::RepeatClose { count: init_cnt };
+                self.handle_repeat_close_action();
                 return;
             }
             if ctx.input(|i| i.key_pressed(Key::L)) {
@@ -1880,18 +1922,7 @@ impl RabitApp {
                     } else if ch == '[' {
                         self.current_editor_mut().toggle_open_repeat();
                     } else if ch == ']' {
-                        let init_cnt = {
-                            let ed = self.current_editor();
-                            let plain = ed
-                                .current_track()
-                                .map_or(0, |t| t.track_space_to_plain(ed.cursor.space_idx));
-                            ed.song
-                                .bar_lines
-                                .get(&plain)
-                                .filter(|b| b.is_close_repeat && b.repeat_count >= 1)
-                                .map_or(1, |b| b.repeat_count)
-                        };
-                        self.dialog = ActiveDialog::RepeatClose { count: init_cnt };
+                        self.handle_repeat_close_action();
                     } else if let Some(eff_code) = string_effect_from_char(ch) {
                         self.current_editor_mut().toggle_string_effect(eff_code);
                     }
@@ -2233,23 +2264,28 @@ impl RabitApp {
                 self.current_editor_mut().toggle_staff_break();
                 ui.close_menu();
             }
-            if ui.button(format!("Repeat Open ({mod_key}+E)")).clicked() {
+            let open_rep_state = self.current_editor().cursor_open_repeat_bar();
+            let mut open_rep_checked = open_rep_state.is_some_and(|(_, active)| active);
+            let open_rep_resp = ui
+                .add_enabled(
+                    open_rep_state.is_some(),
+                    egui::Checkbox::new(&mut open_rep_checked, format!("Repeat Open ({mod_key}+E)")),
+                );
+            if open_rep_resp.clicked() {
                 self.current_editor_mut().toggle_open_repeat();
                 ui.close_menu();
             }
-            if ui.button(format!("Repeat Close... ({mod_key}+R)")).clicked() {
-                let init_cnt = {
-                    let ed = self.current_editor();
-                    let plain = ed
-                        .current_track()
-                        .map_or(0, |t| t.track_space_to_plain(ed.cursor.space_idx));
-                    ed.song
-                        .bar_lines
-                        .get(&plain)
-                        .filter(|b| b.is_close_repeat && b.repeat_count >= 1)
-                        .map_or(1, |b| b.repeat_count)
-                };
-                self.dialog = ActiveDialog::RepeatClose { count: init_cnt };
+            let close_rep_state = self.current_editor().cursor_close_repeat_bar();
+            let mut close_rep_checked = close_rep_state.is_some_and(|(_, active, _)| active);
+            let close_rep_resp = ui.add_enabled(
+                close_rep_state.is_some(),
+                egui::Checkbox::new(
+                    &mut close_rep_checked,
+                    format!("Repeat Close... ({mod_key}+R)"),
+                ),
+            );
+            if close_rep_resp.clicked() {
+                self.handle_repeat_close_action();
                 ui.close_menu();
             }
             ui.separator();
@@ -4746,6 +4782,7 @@ impl eframe::App for RabitApp {
             &mut self.midi,
             &mut doc.scroll,
             self.logo_tex.as_ref(),
+            &mut self.logo_anim,
         );
         match dialog_action {
             DialogAction::None => {}
@@ -5003,7 +5040,9 @@ impl RabitApp {
         let center_w = 46.0 + 10.0 + 48.0 + 8.0 + 36.0 + 8.0 + 36.0 + 10.0 + 84.0;
         let time_zone_w = 176.0_f32;
         let right_pill_w = time_zone_w + 92.0;
-        let right_w = right_pill_w + 8.0 + 36.0;
+        let opts_btn_w = 40.0_f32;
+        let opts_gap = 4.0_f32;
+        let right_w = right_pill_w + 8.0 + 36.0 + opts_gap + opts_btn_w;
         let min_gap = 14.0_f32;
 
         egui::TopBottomPanel::top("rabit_toolbar")
@@ -5507,7 +5546,6 @@ impl RabitApp {
                     surface,
                     accent_c,
                     text_fg,
-                    icon_fg,
                     disabled_fg,
                     if play_repeats {
                         "Playing repeats (click to ignore)"
@@ -5535,7 +5573,6 @@ impl RabitApp {
                     surface,
                     accent_c,
                     text_fg,
-                    icon_fg,
                     disabled_fg,
                     if rewind_on {
                         "Rewind on Stop: On (F9 to toggle)"
@@ -5686,6 +5723,53 @@ impl RabitApp {
                 if metro_resp.clicked() {
                     self.toggle_metronome();
                 }
+
+                // Options cog button (far right edge, hover-fade label like left actions)
+                let opts_rect = Rect::from_min_size(
+                    Pos2::new(right_x + right_pill_w + 8.0 + 36.0 + opts_gap, row_rect.top()),
+                    Vec2::new(opts_btn_w, bar_h),
+                );
+                let opts_hovered = ctx
+                    .pointer_hover_pos()
+                    .is_some_and(|p| opts_rect.contains(p));
+                let opts_label_t = ctx.animate_bool_with_time(
+                    ui.make_persistent_id("modern_tb_opts_label"),
+                    opts_hovered,
+                    0.16,
+                );
+                if modern_tb_icon_btn(
+                    ui,
+                    opts_rect,
+                    "options",
+                    "Options",
+                    opts_label_t,
+                    true,
+                    surface,
+                    text_fg,
+                    disabled_fg,
+                    if cfg!(target_os = "macos") {
+                        "Options... (Cmd+,)"
+                    } else {
+                        "Options... (Ctrl+,)"
+                    },
+                    |p, c, _| {
+                        p.text(
+                            c,
+                            Align2::CENTER_CENTER,
+                            icon::GEAR,
+                            FontId::proportional(18.0),
+                            icon_fg,
+                        );
+                    },
+                )
+                .clicked()
+                {
+                    self.dialog = ActiveDialog::Options {
+                        tab: OptionsTab::General,
+                        draft: self.options.clone(),
+                        new_theme_name: String::new(),
+                    };
+                }
             });
     }
 }
@@ -5757,7 +5841,6 @@ fn modern_tb_pill_toggle(
     surface: Color32,
     accent_c: Color32,
     text_fg: Color32,
-    icon_fg: Color32,
     disabled_fg: Color32,
     tooltip: &str,
 ) -> egui::Response {
@@ -5767,7 +5850,7 @@ fn modern_tb_pill_toggle(
     if resp.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(6), surface);
     }
-    let glyph_fg = if active { accent_c } else { icon_fg };
+    let glyph_fg = if active { accent_c } else { disabled_fg };
     let label_fg = if active { text_fg } else { disabled_fg };
     ui.painter().text(
         Pos2::new(rect.left() + 14.0, rect.center().y),
@@ -6040,6 +6123,161 @@ fn load_logo_texture(ctx: &Context) -> Option<egui::TextureHandle> {
         }
     }
     None
+}
+
+/// Lazily decoded APNG animation for the About logo (`assets/logo_anim.png`).
+/// Plays once when hovered and re-arms only after the pointer leaves the logo.
+pub struct LogoAnim {
+    frames: Vec<(egui::TextureHandle, Duration)>,
+    total_duration: Duration,
+    load_attempted: bool,
+    playing: bool,
+    started_at: Option<Instant>,
+    armed: bool,
+}
+
+impl Default for LogoAnim {
+    fn default() -> Self {
+        Self {
+            frames: Vec::new(),
+            total_duration: Duration::ZERO,
+            load_attempted: false,
+            playing: false,
+            started_at: None,
+            armed: true,
+        }
+    }
+}
+
+impl LogoAnim {
+    pub fn ensure_loaded(&mut self, ctx: &Context) {
+        if self.load_attempted {
+            return;
+        }
+        self.load_attempted = true;
+
+        #[cfg(has_embedded_logo_anim)]
+        {
+            let embedded = include_bytes!("../../assets/logo_anim.png");
+            if self.decode_apng_bytes(ctx, embedded) {
+                return;
+            }
+        }
+
+        let mut candidates = vec![PathBuf::from("assets/logo_anim.png")];
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                candidates.push(dir.join("assets").join("logo_anim.png"));
+                if let Some(p2) = dir.parent().and_then(|d| d.parent()) {
+                    candidates.push(p2.join("assets").join("logo_anim.png"));
+                }
+            }
+        }
+        for p in candidates {
+            if p.exists() {
+                if let Ok(bytes) = std::fs::read(&p) {
+                    if self.decode_apng_bytes(ctx, &bytes) {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    fn decode_apng_bytes(&mut self, ctx: &Context, bytes: &[u8]) -> bool {
+        use image::codecs::png::PngDecoder;
+        use image::AnimationDecoder;
+
+        let Ok(decoder) = PngDecoder::new(std::io::Cursor::new(bytes)) else {
+            return false;
+        };
+        if !decoder.is_apng().unwrap_or(false) {
+            return false;
+        }
+        let Ok(apng) = decoder.apng() else {
+            return false;
+        };
+
+        let mut decoded = Vec::new();
+        let mut total = Duration::ZERO;
+        for (idx, frame_res) in apng.into_frames().enumerate() {
+            let Ok(frame) = frame_res else {
+                break;
+            };
+            let (num, den) = frame.delay().numer_denom_ms();
+            let ms = if den == 0 || num == 0 {
+                33.0
+            } else {
+                (num as f64 / den as f64).max(10.0)
+            };
+            let dur = Duration::from_secs_f64(ms / 1000.0);
+            let buf = frame.into_buffer();
+            let size = [buf.width() as usize, buf.height() as usize];
+            let color_img = egui::ColorImage::from_rgba_unmultiplied(size, buf.as_raw());
+            let tex = ctx.load_texture(
+                format!("rabit_logo_anim_{idx}"),
+                color_img,
+                egui::TextureOptions::LINEAR,
+            );
+            total += dur;
+            decoded.push((tex, dur));
+        }
+
+        if decoded.len() >= 2 && total > Duration::ZERO {
+            self.frames = decoded;
+            self.total_duration = total;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Updates hover playback state and returns the current frame texture while
+    /// animating, or `None` when idle (caller should render the static `logo_tex`).
+    pub fn update_and_texture(
+        &mut self,
+        ctx: &Context,
+        hovered: bool,
+    ) -> Option<&egui::TextureHandle> {
+        if self.frames.is_empty() {
+            return None;
+        }
+
+        if !hovered {
+            self.armed = true;
+        } else if self.armed && !self.playing {
+            self.playing = true;
+            self.armed = false;
+            self.started_at = Some(Instant::now());
+        }
+
+        if !self.playing {
+            return None;
+        }
+
+        let elapsed = self
+            .started_at
+            .map_or(Duration::ZERO, |t| t.elapsed());
+        if elapsed >= self.total_duration {
+            self.playing = false;
+            self.started_at = None;
+            return None;
+        }
+
+        let mut acc = Duration::ZERO;
+        for (tex, dur) in &self.frames {
+            acc += *dur;
+            if elapsed < acc {
+                let remaining = acc.saturating_sub(elapsed);
+                ctx.request_repaint_after(remaining);
+                return Some(tex);
+            }
+        }
+
+        self.playing = false;
+        self.started_at = None;
+        None
+    }
 }
 
 fn default_midi_export_name(doc: &TabDocument) -> String {

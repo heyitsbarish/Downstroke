@@ -15,7 +15,9 @@ use crate::model::{
     TrackSpace, GM_INSTRUMENTS, MUTED_STRING, OPEN_STRING_TO_MIDI_NOTE, STOPPED_STRING,
 };
 use crate::tbt::write_tbt_file;
-use crate::theme::{AppOptions, MidiImportTuningMode, UserTuningPreset};
+use crate::theme::{
+    AppOptions, MidiImportTuningMode, MidiImportUserTuningMode, UserTuningPreset,
+};
 
 // ============================================================================
 // Tunable Boundaries & Safety Limits (edit here as needed)
@@ -804,6 +806,7 @@ fn build_ephemeral_tbt(
                     4 => InstrumentKind::Bass4,
                     5 => InstrumentKind::Bass5,
                     7 => InstrumentKind::Guitar7,
+                    8 => InstrumentKind::Guitar8,
                     _ => InstrumentKind::Guitar6,
                 }
             }
@@ -2209,46 +2212,98 @@ pub const MAX_RABIT_TRACKS: usize = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MidiImportSettings {
+    // General & Timing
     pub tuning_mode: MidiImportTuningMode,
-    pub try_user_tunings: bool,
+    pub user_tuning_mode: MidiImportUserTuningMode,
     pub user_tunings: Vec<UserTuningPreset>,
-    pub detect_non_ringing: bool,
-    pub detect_muted_strings: bool,
+    pub freeform_8strings: bool,
+    pub octave_shift: bool,
+    pub collision_fallback: bool,
+    pub split_and_consolidate: bool,
+    pub detect_atrs: bool,
+    pub smart_rhythm_dp: bool,
+    pub cluster_strums: bool,
+    pub sustain_pedal: bool,
     pub place_stops: bool,
     pub skip_stop_within_spaces: Option<usize>,
-    pub detect_atrs: bool,
+    pub soft_velocity: bool,
+
+    // Guitar & Fingering (automatically bypassed on non-guitar / raw Free-Form tracks)
+    pub sustain_aware_strings: bool,
+    pub time_weighted_shifts: bool,
+    pub ergonomic_stretch: bool,
+    pub minimize_string_skips: bool,
+    pub detect_non_ringing: bool,
+    pub detect_muted_strings: bool,
+    pub infer_strums: bool,
+    pub infer_guitar_articulations: bool,
 }
 
 impl Default for MidiImportSettings {
     fn default() -> Self {
         Self {
             tuning_mode: MidiImportTuningMode::Smart,
-            try_user_tunings: false,
+            user_tuning_mode: MidiImportUserTuningMode::Off,
             user_tunings: Vec::new(),
-            detect_non_ringing: true,
-            detect_muted_strings: false,
+            freeform_8strings: true,
+            octave_shift: true,
+            collision_fallback: true,
+            split_and_consolidate: true,
+            detect_atrs: true,
+            smart_rhythm_dp: true,
+            cluster_strums: true,
+            sustain_pedal: true,
             place_stops: true,
             skip_stop_within_spaces: None,
-            detect_atrs: true,
+            soft_velocity: true,
+            sustain_aware_strings: true,
+            time_weighted_shifts: true,
+            ergonomic_stretch: true,
+            minimize_string_skips: true,
+            detect_non_ringing: true,
+            detect_muted_strings: false,
+            infer_strums: true,
+            infer_guitar_articulations: true,
         }
     }
 }
 
 impl MidiImportSettings {
     pub fn from_options(opts: &AppOptions) -> Self {
+        let user_mode = if opts.midi_import_user_tuning_mode != MidiImportUserTuningMode::Off {
+            opts.midi_import_user_tuning_mode
+        } else if opts.midi_import_try_user_tunings {
+            MidiImportUserTuningMode::PreferZeroDrop
+        } else {
+            MidiImportUserTuningMode::Off
+        };
         Self {
             tuning_mode: opts.midi_import_tuning_mode,
-            try_user_tunings: opts.midi_import_try_user_tunings,
+            user_tuning_mode: user_mode,
             user_tunings: opts.user_tunings.clone(),
-            detect_non_ringing: opts.midi_import_detect_non_ringing,
-            detect_muted_strings: opts.midi_import_detect_muted_strings,
+            freeform_8strings: opts.midi_import_freeform_8strings,
+            octave_shift: opts.midi_import_octave_shift,
+            collision_fallback: opts.midi_import_collision_fallback,
+            split_and_consolidate: opts.midi_import_split_and_consolidate,
+            detect_atrs: opts.midi_import_detect_atrs,
+            smart_rhythm_dp: opts.midi_import_smart_rhythm_dp,
+            cluster_strums: opts.midi_import_cluster_strums,
+            sustain_pedal: opts.midi_import_sustain_pedal,
             place_stops: opts.midi_import_place_stops,
             skip_stop_within_spaces: if opts.midi_import_skip_close_stops {
                 Some(usize::from(opts.midi_import_stop_gap_spaces.clamp(1, 3)))
             } else {
                 None
             },
-            detect_atrs: opts.midi_import_detect_atrs,
+            soft_velocity: opts.midi_import_soft_velocity,
+            sustain_aware_strings: opts.midi_import_sustain_aware_strings,
+            time_weighted_shifts: opts.midi_import_time_weighted_shifts,
+            ergonomic_stretch: opts.midi_import_ergonomic_stretch,
+            minimize_string_skips: opts.midi_import_minimize_string_skips,
+            detect_non_ringing: opts.midi_import_detect_non_ringing,
+            detect_muted_strings: opts.midi_import_detect_muted_strings,
+            infer_strums: opts.midi_import_infer_strums,
+            infer_guitar_articulations: opts.midi_import_infer_guitar_articulations,
         }
     }
 }
@@ -2274,6 +2329,21 @@ pub struct TrackImportOutput {
     pub out_of_bounds_count: usize,
     pub discarded_count: usize,
     pub details: Vec<String>,
+    pub overflow_groups: Vec<OverflowNoteGroup>,
+}
+
+#[derive(Clone, Debug)]
+pub struct OverflowNoteGroup {
+    pub tick: u32,
+    pub items: Vec<OverflowNoteItem>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct OverflowNoteItem {
+    pub note: i32,
+    pub end_tick: u32,
+    pub closed: bool,
+    pub is_soft: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -2299,6 +2369,21 @@ pub struct ClipboardRetargetOutput {
 /// Multi-channel Type 0 tracks are automatically split by MIDI channel.
 pub fn inspect_smf_tracks(smf: &Smf<'_>) -> Vec<SmfTrackInfo> {
     let mut out = Vec::new();
+    let mut global_chan_prog: [Option<u8>; 16] = [None; 16];
+    for track in &smf.tracks {
+        for ev in track {
+            if let TrackEventKind::Midi {
+                channel,
+                message: MidiMessage::ProgramChange { program },
+            } = ev.kind
+            {
+                let ch = (u8::from(channel) as usize).min(15);
+                if global_chan_prog[ch].is_none() {
+                    global_chan_prog[ch] = Some(u8::from(program) & 0x7F);
+                }
+            }
+        }
+    }
 
     for (ti, track) in smf.tracks.iter().enumerate() {
         let mut track_name: Option<String> = None;
@@ -2344,9 +2429,9 @@ pub fn inspect_smf_tracks(smf: &Smf<'_>) -> Vec<SmfTrackInfo> {
         for ch in active_channels {
             let is_drum = ch == 9;
             let program = if is_drum {
-                first_prog[ch].unwrap_or(0)
+                first_prog[ch].or(global_chan_prog[ch]).unwrap_or(0)
             } else {
-                first_prog[ch].unwrap_or(24)
+                first_prog[ch].or(global_chan_prog[ch]).unwrap_or(24)
             };
             let min_n = min_notes[ch];
             let max_n = max_notes[ch];
@@ -2360,6 +2445,8 @@ pub fn inspect_smf_tracks(smf: &Smf<'_>) -> Vec<SmfTrackInfo> {
                 }
             } else if program == 105 {
                 InstrumentKind::Banjo5
+            } else if min_n < 34 && max_n > 58 {
+                InstrumentKind::Guitar8
             } else if min_n < 40 && max_n > 58 {
                 InstrumentKind::Guitar7
             } else {
@@ -2403,8 +2490,6 @@ pub fn smf_ppq(smf: &Smf<'_>) -> Result<u32, String> {
 }
 
 fn collect_sorted_smf_tempo_events(smf: &Smf<'_>) -> Vec<(u32, u16)> {
-    // Track 0 is canonical conductor track in Type 1 MIDIs; give it tie-break priority
-    // over later tracks if multiple tracks emit meta Tempo at the exact same tick.
     let mut raw: Vec<(u32, u8, usize, u16)> = Vec::new();
     for (ti, track) in smf.tracks.iter().enumerate() {
         let mut tick: u32 = 0;
@@ -2601,10 +2686,9 @@ fn map_plain_to_space_idx(plain_pos: f64, space_plain_starts: &[f64]) -> usize {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn extract_smf_track_fx(
+fn extract_streams_fx(
     smf: &Smf<'_>,
-    smf_track_idx: usize,
-    midi_channel: u8,
+    sources: &[(usize, u8)],
     ppq: u32,
     space_offset: usize,
     max_spaces_len: usize,
@@ -2615,6 +2699,7 @@ pub fn extract_smf_track_fx(
     initial_program: u8,
     keep_dont_ring: bool,
     skip_initial_tempo: Option<u16>,
+    suppressed_pitch_bend_ticks: &HashSet<u32>,
 ) -> BTreeMap<usize, Vec<TrackEffectChange>> {
     let mut fx_map: BTreeMap<usize, Vec<TrackEffectChange>> = BTreeMap::new();
     let ticks_scale = TBT_TICKS_PER_BEAT / (ppq.max(1) as f64);
@@ -2651,66 +2736,76 @@ pub fn extract_smf_track_fx(
     }
 
     if include_channel_fx {
-        if let Some(track) = smf.tracks.get(smf_track_idx) {
-            let mut tick: u32 = 0;
-            let mut first_prog_seen = false;
-            for ev in track {
-                tick = tick.saturating_add(u32::from(ev.delta));
-                if let TrackEventKind::Midi { channel, message } = ev.kind {
-                    if u8::from(channel) != midi_channel {
-                        continue;
-                    }
-                    let Some(sp) = resolve_rel_sp(tick) else {
-                        continue;
-                    };
-                    let rel_sp = sp - space_offset;
-                    match message {
-                        MidiMessage::ProgramChange { program } => {
-                            let p = u8::from(program) & 0x7F;
-                            if !first_prog_seen {
-                                first_prog_seen = true;
-                                if p == initial_program && rel_sp == 0 {
-                                    continue;
+        for &(smf_track_idx, midi_channel) in sources {
+            if let Some(track) = smf.tracks.get(smf_track_idx) {
+                let mut tick: u32 = 0;
+                let mut first_prog_seen = false;
+                for ev in track {
+                    tick = tick.saturating_add(u32::from(ev.delta));
+                    if let TrackEventKind::Midi { channel, message } = ev.kind {
+                        if u8::from(channel) != midi_channel {
+                            continue;
+                        }
+                        let Some(sp) = resolve_rel_sp(tick) else {
+                            continue;
+                        };
+                        let rel_sp = sp - space_offset;
+                        match message {
+                            MidiMessage::ProgramChange { program } => {
+                                let p = u8::from(program) & 0x7F;
+                                if !first_prog_seen {
+                                    first_prog_seen = true;
+                                    if p == initial_program && rel_sp == 0 {
+                                        continue;
+                                    }
+                                }
+                                let value = u16::from(p) | if keep_dont_ring { 0x80 } else { 0 };
+                                push_dedup_fx(
+                                    &mut fx_map,
+                                    sp,
+                                    TrackEffectChange {
+                                        id: track_fx::INSTRUMENT,
+                                        value,
+                                    },
+                                );
+                            }
+                            MidiMessage::Controller { controller, value } => {
+                                let cc = u8::from(controller);
+                                let val = u16::from(u8::from(value) & 0x7F);
+                                let id = match cc {
+                                    7 => Some(track_fx::VOLUME),
+                                    10 => Some(track_fx::PAN),
+                                    1 => Some(track_fx::MODULATION),
+                                    91 => Some(track_fx::REVERB),
+                                    93 => Some(track_fx::CHORUS),
+                                    _ => None,
+                                };
+                                if let Some(id) = id {
+                                    push_dedup_fx(
+                                        &mut fx_map,
+                                        sp,
+                                        TrackEffectChange { id, value: val },
+                                    );
                                 }
                             }
-                            let value = u16::from(p) | if keep_dont_ring { 0x80 } else { 0 };
-                            push_dedup_fx(
-                                &mut fx_map,
-                                sp,
-                                TrackEffectChange {
-                                    id: track_fx::INSTRUMENT,
-                                    value,
-                                },
-                            );
-                        }
-                        MidiMessage::Controller { controller, value } => {
-                            let cc = u8::from(controller);
-                            let val = u16::from(u8::from(value) & 0x7F);
-                            let id = match cc {
-                                7 => Some(track_fx::VOLUME),
-                                10 => Some(track_fx::PAN),
-                                1 => Some(track_fx::MODULATION),
-                                91 => Some(track_fx::REVERB),
-                                93 => Some(track_fx::CHORUS),
-                                _ => None,
-                            };
-                            if let Some(id) = id {
-                                push_dedup_fx(&mut fx_map, sp, TrackEffectChange { id, value: val });
+                            MidiMessage::PitchBend { bend } => {
+                                if suppressed_pitch_bend_ticks.contains(&tick) {
+                                    continue;
+                                }
+                                let raw = i32::from(u16::from(bend.0));
+                                let cents =
+                                    (((raw - 8192) * 2400) / 8192).clamp(-2400, 2400) as i16;
+                                push_dedup_fx(
+                                    &mut fx_map,
+                                    sp,
+                                    TrackEffectChange {
+                                        id: track_fx::PITCH_BEND,
+                                        value: cents as u16,
+                                    },
+                                );
                             }
+                            _ => {}
                         }
-                        MidiMessage::PitchBend { bend } => {
-                            let raw = i32::from(u16::from(bend.0));
-                            let cents = (((raw - 8192) * 2400) / 8192).clamp(-2400, 2400) as i16;
-                            push_dedup_fx(
-                                &mut fx_map,
-                                sp,
-                                TrackEffectChange {
-                                    id: track_fx::PITCH_BEND,
-                                    value: cents as u16,
-                                },
-                            );
-                        }
-                        _ => {}
                     }
                 }
             }
@@ -2720,13 +2815,96 @@ pub fn extract_smf_track_fx(
     fx_map
 }
 
-fn shape_candidates_flexible(
+#[allow(clippy::too_many_arguments)]
+pub fn extract_smf_track_fx(
+    smf: &Smf<'_>,
+    smf_track_idx: usize,
+    midi_channel: u8,
+    ppq: u32,
+    space_offset: usize,
+    max_spaces_len: usize,
+    max_plain_len: usize,
+    space_plain_starts: Option<&[f64]>,
+    include_tempo: bool,
+    include_channel_fx: bool,
+    initial_program: u8,
+    keep_dont_ring: bool,
+    skip_initial_tempo: Option<u16>,
+) -> BTreeMap<usize, Vec<TrackEffectChange>> {
+    extract_streams_fx(
+        smf,
+        &[(smf_track_idx, midi_channel)],
+        ppq,
+        space_offset,
+        max_spaces_len,
+        max_plain_len,
+        space_plain_starts,
+        include_tempo,
+        include_channel_fx,
+        initial_program,
+        keep_dont_ring,
+        skip_initial_tempo,
+        &HashSet::new(),
+    )
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FretSolveMode {
+    guitar_ergonomic: bool,
+    ergonomic_stretch: bool,
+    sustain_aware_strings: bool,
+    time_weighted_shifts: bool,
+    minimize_string_skips: bool,
+}
+
+impl Default for FretSolveMode {
+    fn default() -> Self {
+        Self {
+            guitar_ergonomic: true,
+            ergonomic_stretch: false,
+            sustain_aware_strings: false,
+            time_weighted_shifts: false,
+            minimize_string_skips: false,
+        }
+    }
+}
+
+fn tuning_looks_fretted(tuning: &[TuningString], strict_max: i32) -> bool {
+    if strict_max > 30 || tuning.len() < 2 {
+        return false;
+    }
+    let mut prev = tuning[0].open_note;
+    for s in tuning.iter().skip(1) {
+        let gap = (s.open_note - prev).abs();
+        if gap > 9 || s.open_note < prev - 14 {
+            return false;
+        }
+        prev = s.open_note;
+    }
+    true
+}
+
+fn is_fretted_program(program: u8) -> bool {
+    matches!(program, 24..=39 | 105)
+}
+
+#[derive(Debug, Clone)]
+struct RichShapeCandidate {
+    chosen: HashMap<usize, i32>,
+    assigned: usize,
+    fretted_center: Option<f64>,
+    center: f64,
+    shape_cost: f64,
+}
+
+fn shape_candidates_rich(
     notes: &[i32],
     tuning: &[TuningString],
     strict_max_fret: i32,
     hard_max_fret: i32,
     target_fret: i32,
-) -> Vec<ShapeCandidate> {
+    mode: FretSolveMode,
+) -> Vec<RichShapeCandidate> {
     let mut ordered: Vec<i32> = notes.to_vec();
     ordered.sort_unstable();
     ordered.dedup();
@@ -2738,14 +2916,29 @@ fn shape_candidates_flexible(
 
     let mut pos_counts: HashMap<i32, usize> = HashMap::with_capacity(ordered.len());
     let mut options: Vec<Vec<FretPos>> = Vec::with_capacity(ordered.len());
-    for &n in &ordered {
+    let note_count = ordered.len().max(1);
+    let max_ls = tuning.len().saturating_sub(1).max(1) as f64;
+
+    for (note_rank, &n) in ordered.iter().enumerate() {
         let mut p = positions_for(n, tuning, 0, hard_max_fret);
-        // Prefer frets inside [0, strict_max_fret] first when pruning/scoring
-        p.sort_by_key(|fp| {
-            (
-                if fp.fret > strict_max_fret { 1 } else { 0 },
-                (fp.fret - target_fret).abs(),
-            )
+        let desired_ls = (note_rank as f64) * max_ls / (note_count.saturating_sub(1).max(1) as f64);
+        p.sort_by(|a, b| {
+            let a_over = if a.fret > strict_max_fret { 1 } else { 0 };
+            let b_over = if b.fret > strict_max_fret { 1 } else { 0 };
+            if mode.guitar_ergonomic {
+                a_over
+                    .cmp(&b_over)
+                    .then_with(|| (a.fret - target_fret).abs().cmp(&(b.fret - target_fret).abs()))
+                    .then_with(|| a.low_index.cmp(&b.low_index))
+            } else {
+                // Non-guitar / pitch-lane: prioritize fitting inside [0, strict_max_fret], then matching monotonic voice lane
+                let da = ((a.low_index as f64) - desired_ls).abs();
+                let db = ((b.low_index as f64) - desired_ls).abs();
+                a_over
+                    .cmp(&b_over)
+                    .then_with(|| da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal))
+                    .then_with(|| a.fret.cmp(&b.fret))
+            }
         });
         pos_counts.insert(n, p.len());
         options.push(p);
@@ -2771,6 +2964,9 @@ fn shape_candidates_flexible(
         max_assigned: &mut usize,
         raw: &mut Vec<HashMap<usize, i32>>,
     ) {
+        if raw.len() >= 1200 {
+            return;
+        }
         if step == ordered_opts.len() {
             let assigned = current.len();
             if assigned < *max_assigned {
@@ -2814,20 +3010,30 @@ fn shape_candidates_flexible(
     );
 
     let total_notes = ordered_opts.len();
-    let mut scored: Vec<ShapeCandidate> = raw
+    let mut scored: Vec<RichShapeCandidate> = raw
         .into_iter()
         .map(|chosen| {
+            let mut string_pitches: Vec<(usize, i32)> = chosen
+                .iter()
+                .map(|(&ls, &fret)| {
+                    let open = tuning.get(ls).map_or(0, |t| t.open_note);
+                    (ls, open + fret)
+                })
+                .collect();
+            string_pitches.sort_by_key(|&(ls, _)| ls);
+
             let frets: Vec<i32> = chosen.values().copied().collect();
             let fretted: Vec<i32> = frets.iter().copied().filter(|&f| f > 0).collect();
 
-            let (span, center) = if !fretted.is_empty() {
+            let (span, fretted_center) = if !fretted.is_empty() {
                 let lo = *fretted.iter().min().unwrap_or(&0);
                 let hi = *fretted.iter().max().unwrap_or(&0);
                 let sum: i32 = fretted.iter().sum();
-                ((hi - lo) as f64, sum as f64 / fretted.len() as f64)
+                ((hi - lo) as f64, Some(sum as f64 / fretted.len() as f64))
             } else {
-                (0.0, 0.0)
+                (0.0, None)
             };
+            let center = fretted_center.unwrap_or(0.0);
 
             let hi_all = frets.iter().copied().max().unwrap_or(0);
             let assigned = chosen.len();
@@ -2838,21 +3044,80 @@ fn shape_candidates_flexible(
                 .filter(|&&f| f > strict_max_fret)
                 .map(|&f| (f - strict_max_fret) as f64)
                 .sum();
-            let target_pen: f64 = frets
-                .iter()
-                .map(|&f| ((f - target_fret).abs() as f64) * 0.2)
-                .sum();
 
-            let shape_cost = missing * 100_000.0
-                + over_limit_cnt * 20_000.0
-                + over_limit_excess * 200.0
-                + span * 8.0
-                + ((hi_all - target_fret).abs() as f64) * 2.0
-                + target_pen;
+            let shape_cost = if mode.guitar_ergonomic {
+                let target_pen: f64 = frets
+                    .iter()
+                    .map(|&f| ((f - target_fret).abs() as f64) * 0.25)
+                    .sum();
+                let mut stretch_pen = span * 8.0;
+                if mode.ergonomic_stretch && !fretted.is_empty() {
+                    let lo = *fretted.iter().min().unwrap_or(&1);
+                    // Low frets (1..4) are wider physically; high frets (12+) are narrow.
+                    let pos_scale = 1.25 - (center.clamp(0.0, 15.0) / 25.0);
+                    let comfort_max = if lo >= 10 { 6.0 } else if lo >= 5 { 5.0 } else { 4.0 };
+                    stretch_pen = span * (8.0 * pos_scale);
+                    if span > comfort_max {
+                        stretch_pen += (span - comfort_max).powf(1.6) * 45.0;
+                    }
+                    // 4-finger / barre feasibility check
+                    if fretted.len() > 4 {
+                        let non_barre_above_lo = fretted.iter().filter(|&&f| f > lo).count();
+                        // Even with an index barre across `lo`, remaining fingers <= 3
+                        if non_barre_above_lo > 3 {
+                            stretch_pen += ((non_barre_above_lo - 3) as f64) * 280.0;
+                        } else {
+                            // Verify barre is physically feasible (lower muted/unplayed gaps shouldn't jump below lowest barre string, minor penalty)
+                            stretch_pen += 12.0;
+                        }
+                    }
+                }
+                // Mild preference against pitch inversion between adjacent strings on chords
+                let mut inversion_pen = 0.0f64;
+                for w in string_pitches.windows(2) {
+                    if w[1].1 < w[0].1 {
+                        inversion_pen += 18.0;
+                    }
+                }
+                missing * 1_000_000.0
+                    + over_limit_cnt * 20_000.0
+                    + over_limit_excess * 200.0
+                    + stretch_pen
+                    + inversion_pen
+                    + ((hi_all - target_fret).abs() as f64) * 2.0
+                    + target_pen
+            } else {
+                // Non-guitar / Raw MIDI voice-lane priority:
+                // 1) Never drop notes if avoidable, 2) Keep frets clean & low, 3) Monotonic low-to-high string ordering
+                let mut inversion_pen = 0.0f64;
+                for w in string_pitches.windows(2) {
+                    if w[1].1 < w[0].1 {
+                        inversion_pen += 120.0;
+                    }
+                }
+                let lane_pen: f64 = chosen
+                    .iter()
+                    .map(|(&ls, &f)| {
+                        let high_fret_pen = if f > 24 {
+                            200.0 + (f - 24) as f64 * 12.0
+                        } else {
+                            (f as f64) * 0.6
+                        };
+                        let _ = ls;
+                        high_fret_pen
+                    })
+                    .sum();
+                missing * 1_000_000.0
+                    + over_limit_cnt * 25_000.0
+                    + over_limit_excess * 250.0
+                    + inversion_pen
+                    + lane_pen
+            };
 
-            ShapeCandidate {
+            RichShapeCandidate {
                 chosen,
                 assigned,
+                fretted_center,
                 center,
                 shape_cost,
             }
@@ -2866,9 +3131,10 @@ fn shape_candidates_flexible(
     });
     scored.truncate(MAX_SHAPE_CANDIDATES);
     if scored.is_empty() {
-        scored.push(ShapeCandidate {
+        scored.push(RichShapeCandidate {
             chosen: HashMap::new(),
             assigned: 0,
+            fretted_center: None,
             center: 0.0,
             shape_cost: 0.0,
         });
@@ -2876,54 +3142,174 @@ fn shape_candidates_flexible(
     scored
 }
 
-fn arrange_playable_sequence_flexible(
+fn arrange_sequence_v2(
     groups: &[&[i32]],
+    group_ticks: Option<&[u32]>,
+    group_item_ends: Option<&[Vec<(i32, u32, bool)>]>,
     tuning: &[TuningString],
     strict_max_fret: i32,
     hard_max_fret: i32,
     target_fret: i32,
+    ppq: u32,
+    mode: FretSolveMode,
 ) -> Vec<ShapeCandidate> {
     if groups.is_empty() {
         return Vec::new();
     }
 
-    let candidates: Vec<Vec<ShapeCandidate>> = groups
+    let candidates: Vec<Vec<RichShapeCandidate>> = groups
         .iter()
         .map(|notes| {
-            shape_candidates_flexible(notes, tuning, strict_max_fret, hard_max_fret, target_fret)
+            shape_candidates_rich(notes, tuning, strict_max_fret, hard_max_fret, target_fret, mode)
         })
         .collect();
 
-    let mut costs: Vec<Vec<f64>> = Vec::with_capacity(candidates.len());
-    let mut parents: Vec<Vec<isize>> = Vec::with_capacity(candidates.len());
+    let n = candidates.len();
+    let mut costs: Vec<Vec<f64>> = Vec::with_capacity(n);
+    let mut eff_centers: Vec<Vec<f64>> = Vec::with_capacity(n);
+    let mut parents: Vec<Vec<isize>> = Vec::with_capacity(n);
 
     costs.push(candidates[0].iter().map(|c| c.shape_cost).collect());
+    eff_centers.push(
+        candidates[0]
+            .iter()
+            .map(|c| c.fretted_center.unwrap_or(target_fret as f64))
+            .collect(),
+    );
     parents.push(vec![-1; candidates[0].len()]);
 
-    for i in 1..candidates.len() {
+    let ppq_f = ppq.max(1) as f64;
+    let choke_grace = (ppq.max(1) / 16).max(1);
+
+    for i in 1..n {
         let prev_cands = &candidates[i - 1];
         let cur_cands = &candidates[i];
         let prev_costs = &costs[i - 1];
+        let prev_eff_centers = &eff_centers[i - 1];
+
+        let delta_beats = match group_ticks {
+            Some(ticks) => ((ticks[i].saturating_sub(ticks[i - 1])) as f64 / ppq_f).clamp(0.125, 4.0),
+            None => 0.5,
+        };
+        let speed_weight = if mode.time_weighted_shifts {
+            1.0 / delta_beats.sqrt()
+        } else {
+            1.0
+        };
+
+        // Precompute notes from prev group that are still ringing past current tick
+        let cur_tick = group_ticks.map_or(0, |t| t[i]);
+        let prev_ringing_notes: Vec<i32> = if mode.guitar_ergonomic && mode.sustain_aware_strings {
+            group_item_ends
+                .and_then(|all| all.get(i - 1))
+                .map(|vec| {
+                    vec.iter()
+                        .filter(|&&(_, end_t, closed)| {
+                            closed && end_t > cur_tick.saturating_add(choke_grace)
+                        })
+                        .map(|&(pitch, _, _)| pitch)
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
 
         let mut cur_costs = Vec::with_capacity(cur_cands.len());
+        let mut cur_eff = Vec::with_capacity(cur_cands.len());
         let mut cur_parents = Vec::with_capacity(cur_cands.len());
 
         for cur in cur_cands {
             let mut best_val = f64::INFINITY;
             let mut best_parent: isize = 0;
+            let mut best_eff = cur.fretted_center.unwrap_or(0.0);
+
             for (k, prev) in prev_cands.iter().enumerate() {
-                let movement = (cur.center - prev.center).abs() * 4.0;
-                let val = prev_costs[k] + movement + cur.shape_cost;
+                let prev_center = if mode.time_weighted_shifts {
+                    prev_eff_centers[k]
+                } else {
+                    prev.center
+                };
+                let cur_eff_c = if mode.time_weighted_shifts {
+                    cur.fretted_center.unwrap_or(prev_center)
+                } else {
+                    cur.center
+                };
+
+                let mut transition_cost = if mode.guitar_ergonomic {
+                    let shift = if mode.time_weighted_shifts {
+                        if cur.fretted_center.is_none() || prev.fretted_center.is_none() && k == 0 && i == 1 {
+                            0.0
+                        } else {
+                            (cur_eff_c - prev_center).abs() * 4.5 * speed_weight
+                        }
+                    } else {
+                        (cur.center - prev.center).abs() * 4.0
+                    };
+
+                    // String-choking penalty if current group reuses a string whose previous note is still ringing
+                    let mut choke_pen = 0.0f64;
+                    if mode.sustain_aware_strings && !prev_ringing_notes.is_empty() {
+                        for &cur_ls in cur.chosen.keys() {
+                            if let Some(&prev_fret) = prev.chosen.get(&cur_ls) {
+                                let prev_pitch = tuning.get(cur_ls).map_or(0, |t| t.open_note) + prev_fret;
+                                if prev_ringing_notes.contains(&prev_pitch) {
+                                    // Allow unisons/re-articulation of same pitch less harshly than choking a different pitch
+                                    let same_pitch = cur.chosen.get(&cur_ls).is_some_and(|&cf| {
+                                        tuning.get(cur_ls).map_or(0, |t| t.open_note) + cf == prev_pitch
+                                    });
+                                    choke_pen += if same_pitch { 40.0 } else { 320.0 };
+                                }
+                            }
+                        }
+                    }
+
+                    // Scalar continuity: discourage large string skips in single-note runs
+                    let mut skip_pen = 0.0f64;
+                    if mode.minimize_string_skips && prev.chosen.len() == 1 && cur.chosen.len() == 1 {
+                        if let (Some(&s1), Some(&s2)) =
+                            (prev.chosen.keys().next(), cur.chosen.keys().next())
+                        {
+                            let ls_gap = s1.abs_diff(s2);
+                            if ls_gap >= 2 {
+                                skip_pen = ((ls_gap - 1) as f64) * 16.0;
+                            }
+                        }
+                    }
+
+                    shift + choke_pen + skip_pen
+                } else {
+                    // Raw MIDI voice-lane continuity: keep identical pitches on the same string when free
+                    let mut continuity = 0.0f64;
+                    for (&ls, &f) in &cur.chosen {
+                        if let Some(&pf) = prev.chosen.get(&ls) {
+                            if pf == f {
+                                continuity -= 3.0;
+                            }
+                        }
+                    }
+                    let diff = (cur.center - prev.center).abs() * 0.8;
+                    diff + continuity
+                };
+
+                if transition_cost < -20.0 {
+                    transition_cost = -20.0;
+                }
+
+                let val = prev_costs[k] + transition_cost + cur.shape_cost;
                 if val < best_val {
                     best_val = val;
                     best_parent = k as isize;
+                    best_eff = cur_eff_c;
                 }
             }
             cur_costs.push(best_val);
+            cur_eff.push(best_eff);
             cur_parents.push(best_parent);
         }
 
         costs.push(cur_costs);
+        eff_centers.push(cur_eff);
         parents.push(cur_parents);
     }
 
@@ -2946,12 +3332,70 @@ fn arrange_playable_sequence_flexible(
     }
 
     for i in (0..groups.len()).rev() {
-        result[i] = candidates[i][idx].clone();
+        let rc = &candidates[i][idx];
+        result[i] = ShapeCandidate {
+            chosen: rc.chosen.clone(),
+            assigned: rc.assigned,
+            center: rc.center,
+            shape_cost: rc.shape_cost,
+        };
         let p = parents[i][idx];
         idx = if p >= 0 { p as usize } else { 0 };
     }
 
     result
+}
+
+fn shape_candidates_flexible(
+    notes: &[i32],
+    tuning: &[TuningString],
+    strict_max_fret: i32,
+    hard_max_fret: i32,
+    target_fret: i32,
+) -> Vec<ShapeCandidate> {
+    let mode = FretSolveMode {
+        guitar_ergonomic: tuning_looks_fretted(tuning, strict_max_fret),
+        ergonomic_stretch: false,
+        sustain_aware_strings: false,
+        time_weighted_shifts: false,
+        minimize_string_skips: false,
+    };
+    shape_candidates_rich(notes, tuning, strict_max_fret, hard_max_fret, target_fret, mode)
+        .into_iter()
+        .map(|rc| ShapeCandidate {
+            chosen: rc.chosen,
+            assigned: rc.assigned,
+            center: rc.center,
+            shape_cost: rc.shape_cost,
+        })
+        .collect()
+}
+
+fn arrange_playable_sequence_flexible(
+    groups: &[&[i32]],
+    tuning: &[TuningString],
+    strict_max_fret: i32,
+    hard_max_fret: i32,
+    target_fret: i32,
+) -> Vec<ShapeCandidate> {
+    let mode = FretSolveMode {
+        guitar_ergonomic: tuning_looks_fretted(tuning, strict_max_fret),
+        ergonomic_stretch: true,
+        sustain_aware_strings: false,
+        time_weighted_shifts: true,
+        minimize_string_skips: true,
+    };
+    arrange_sequence_v2(
+        groups,
+        None,
+        None,
+        tuning,
+        strict_max_fret,
+        hard_max_fret,
+        target_fret,
+        480,
+        mode,
+    )
 }
 
 fn tuning_strings_for_track(track: &Track) -> Vec<TuningString> {
@@ -2979,17 +3423,145 @@ struct GroupNoteItem {
     end_tick: u32,
     closed: bool,
     is_muted: bool,
+    is_soft: bool,
 }
 
 struct RichNoteGroup {
     tick: u32,
     items: Vec<GroupNoteItem>,
+    strum_stroke: Option<u16>,
 }
 
 struct PlacedAttack {
     sp: usize,
     ls: usize,
+    start_tick: u32,
     end_tick: u32,
+    fret: i32,
+    is_muted: bool,
+    is_soft: bool,
+}
+
+fn extract_streams_note_spans_ex(
+    smf: &Smf<'_>,
+    sources: &[(usize, u8)],
+    apply_sustain_pedal: bool,
+) -> Vec<NoteSpan> {
+    let mut spans = Vec::new();
+
+    for &(smf_track_idx, midi_channel) in sources {
+        let mut active: [Vec<(u32, u8)>; 128] = std::array::from_fn(|_| Vec::new());
+        let mut pedaled: [Vec<(u32, u8)>; 128] = std::array::from_fn(|_| Vec::new());
+        let mut sustain_down = false;
+
+        if let Some(track) = smf.tracks.get(smf_track_idx) {
+            let mut tick: u32 = 0;
+            for ev in track {
+                tick = tick.saturating_add(u32::from(ev.delta));
+                if let TrackEventKind::Midi { channel, message } = ev.kind {
+                    if u8::from(channel) != midi_channel {
+                        continue;
+                    }
+                    match message {
+                        MidiMessage::Controller { controller, value } => {
+                            if apply_sustain_pedal && u8::from(controller) == 64 {
+                                let now_down = u8::from(value) >= 64;
+                                if sustain_down && !now_down {
+                                    for (k, held_q) in pedaled.iter_mut().enumerate() {
+                                        for (st, orig_v) in held_q.drain(..) {
+                                            spans.push(NoteSpan {
+                                                start_tick: st,
+                                                end_tick: tick.max(st),
+                                                closed: true,
+                                                note: k as i32,
+                                                vel: orig_v,
+                                            });
+                                        }
+                                    }
+                                }
+                                sustain_down = now_down;
+                            }
+                        }
+                        MidiMessage::NoteOn { key, vel } => {
+                            let k = usize::from(u8::from(key).min(127));
+                            let v = u8::from(vel);
+                            if v > 0 {
+                                if apply_sustain_pedal && !pedaled[k].is_empty() {
+                                    for (st, orig_v) in pedaled[k].drain(..) {
+                                        spans.push(NoteSpan {
+                                            start_tick: st,
+                                            end_tick: tick.max(st),
+                                            closed: true,
+                                            note: k as i32,
+                                            vel: orig_v,
+                                        });
+                                    }
+                                }
+                                active[k].push((tick, v));
+                            } else if !active[k].is_empty() {
+                                let (st, orig_v) = active[k].remove(0);
+                                if apply_sustain_pedal && sustain_down {
+                                    pedaled[k].push((st, orig_v));
+                                } else {
+                                    spans.push(NoteSpan {
+                                        start_tick: st,
+                                        end_tick: tick.max(st),
+                                        closed: true,
+                                        note: k as i32,
+                                        vel: orig_v,
+                                    });
+                                }
+                            }
+                        }
+                        MidiMessage::NoteOff { key, .. } => {
+                            let k = usize::from(u8::from(key).min(127));
+                            if !active[k].is_empty() {
+                                let (st, orig_v) = active[k].remove(0);
+                                if apply_sustain_pedal && sustain_down {
+                                    pedaled[k].push((st, orig_v));
+                                } else {
+                                    spans.push(NoteSpan {
+                                        start_tick: st,
+                                        end_tick: tick.max(st),
+                                        closed: true,
+                                        note: k as i32,
+                                        vel: orig_v,
+                                    });
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        for (k, held_q) in pedaled.into_iter().enumerate() {
+            for (st, orig_v) in held_q {
+                spans.push(NoteSpan {
+                    start_tick: st,
+                    end_tick: st,
+                    closed: false,
+                    note: k as i32,
+                    vel: orig_v,
+                });
+            }
+        }
+        for (k, queue) in active.into_iter().enumerate() {
+            for (st, orig_v) in queue {
+                spans.push(NoteSpan {
+                    start_tick: st,
+                    end_tick: st,
+                    closed: false,
+                    note: k as i32,
+                    vel: orig_v,
+                });
+            }
+        }
+    }
+
+    spans.sort_by(|a, b| a.start_tick.cmp(&b.start_tick).then_with(|| a.note.cmp(&b.note)));
+    spans
 }
 
 fn extract_track_note_spans(
@@ -2997,67 +3569,31 @@ fn extract_track_note_spans(
     smf_track_idx: usize,
     midi_channel: u8,
 ) -> Vec<NoteSpan> {
-    let mut active: [Vec<(u32, u8)>; 128] = std::array::from_fn(|_| Vec::new());
-    let mut spans = Vec::new();
+    extract_streams_note_spans_ex(smf, &[(smf_track_idx, midi_channel)], false)
+}
 
-    if let Some(track) = smf.tracks.get(smf_track_idx) {
-        let mut tick: u32 = 0;
-        for ev in track {
-            tick = tick.saturating_add(u32::from(ev.delta));
-            if let TrackEventKind::Midi { channel, message } = ev.kind {
-                if u8::from(channel) != midi_channel {
-                    continue;
-                }
-                match message {
-                    MidiMessage::NoteOn { key, vel } => {
-                        let k = usize::from(u8::from(key).min(127));
-                        let v = u8::from(vel);
-                        if v > 0 {
-                            active[k].push((tick, v));
-                        } else if !active[k].is_empty() {
-                            let (st, orig_v) = active[k].remove(0);
-                            spans.push(NoteSpan {
-                                start_tick: st,
-                                end_tick: tick.max(st),
-                                closed: true,
-                                note: k as i32,
-                                vel: orig_v,
-                            });
-                        }
+fn extract_pitch_bend_curves(
+    smf: &Smf<'_>,
+    sources: &[(usize, u8)],
+) -> Vec<(u32, i16)> {
+    let mut events = Vec::new();
+    for &(smf_track_idx, midi_channel) in sources {
+        if let Some(track) = smf.tracks.get(smf_track_idx) {
+            let mut tick = 0u32;
+            for ev in track {
+                tick = tick.saturating_add(u32::from(ev.delta));
+                if let TrackEventKind::Midi { channel, message: MidiMessage::PitchBend { bend } } = ev.kind {
+                    if u8::from(channel) == midi_channel {
+                        let raw = i32::from(u16::from(bend.0));
+                        let cents = (((raw - 8192) * 2400) / 8192).clamp(-2400, 2400) as i16;
+                        events.push((tick, cents));
                     }
-                    MidiMessage::NoteOff { key, .. } => {
-                        let k = usize::from(u8::from(key).min(127));
-                        if !active[k].is_empty() {
-                            let (st, orig_v) = active[k].remove(0);
-                            spans.push(NoteSpan {
-                                start_tick: st,
-                                end_tick: tick.max(st),
-                                closed: true,
-                                note: k as i32,
-                                vel: orig_v,
-                            });
-                        }
-                    }
-                    _ => {}
                 }
             }
         }
     }
-
-    for (k, queue) in active.into_iter().enumerate() {
-        for (st, orig_v) in queue {
-            spans.push(NoteSpan {
-                start_tick: st,
-                end_tick: st,
-                closed: false,
-                note: k as i32,
-                vel: orig_v,
-            });
-        }
-    }
-
-    spans.sort_by(|a, b| a.start_tick.cmp(&b.start_tick).then_with(|| a.note.cmp(&b.note)));
-    spans
+    events.sort_by_key(|&(t, _)| t);
+    events
 }
 
 pub fn detect_non_ringing_track(smf: &Smf<'_>, info: &SmfTrackInfo, ppq: u32) -> bool {
@@ -3105,41 +3641,156 @@ pub fn detect_non_ringing_track(smf: &Smf<'_>, info: &SmfTrackInfo, ppq: u32) ->
     transitions >= 3 && (overlaps as f64) <= (transitions as f64) * 0.10
 }
 
-fn configure_free_form_7string(tr: &mut Track, min_note: u8, max_note: u8) {
-    tr.instrument_kind = InstrumentKind::Guitar7;
-    tr.string_count = 7;
-    tr.highest_note = 24;
+fn spans_have_low_polyphony(spans: &[NoteSpan], min_n: u8, max_n: u8, str_count: usize) -> bool {
+    if spans.len() < 2 || str_count < 3 {
+        return false;
+    }
+    let lo = i32::from(min_n).clamp(0, 127);
+    let hi = i32::from(max_n).clamp(lo, 127);
+    let high_open = (hi - 18).max(lo + ((str_count as i32) - 1) * 4).min(127);
+    let denom = (str_count - 1).max(1) as i32;
+    let s1_open = (lo + (((high_open - lo) + denom / 2) / denom)).clamp(0, 127);
+    if s1_open <= lo {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < spans.len() {
+        let tick = spans[i].start_tick;
+        let mut low_count = 0usize;
+        let mut prev_note = i32::MIN;
+        while i < spans.len() && spans[i].start_tick == tick {
+            if spans[i].note < s1_open && spans[i].note != prev_note {
+                low_count += 1;
+                prev_note = spans[i].note;
+            }
+            i += 1;
+        }
+        if low_count >= 2 {
+            return true;
+        }
+    }
+    false
+}
 
+fn configure_free_form_track(
+    tr: &mut Track,
+    min_note: u8,
+    max_note: u8,
+    is_plucked: bool,
+    use_8_strings: bool,
+    double_low_string: bool,
+) {
+    if use_8_strings {
+        tr.instrument_kind = InstrumentKind::Guitar8;
+        tr.string_count = 8;
+    } else {
+        tr.instrument_kind = InstrumentKind::Guitar7;
+        tr.string_count = 7;
+    }
+    let str_count = tr.string_count as usize;
     let min_n = i32::from(min_note).clamp(0, 127);
     let max_n = i32::from(max_note).clamp(min_n, 127);
     let span = max_n - min_n;
 
-    let open_pitches: [i32; 7] = if span <= 53 {
-        // Prefer standard guitar-like intervals (P4/M3 across 7 strings) shifted so [min_n..=max_n]
-        // fits inside open string ..= fret 24 without going out of bounds.
-        let low_open = (max_n - 53).max(0).min(min_n).clamp(0, 98);
-        const REL: [i32; 7] = [0, 5, 10, 15, 19, 24, 29];
-        std::array::from_fn(|s| (low_open + REL[s]).clamp(0, 127))
-    } else {
-        // Wide-range track (e.g. piano/synth): spread 7 strings evenly so all notes fit <= 24 frets.
-        let low_open = min_n.clamp(0, 103);
-        let high_open = (max_n - 24).max(low_open + 30).min(127);
-        std::array::from_fn(|s| {
-            (low_open + (((high_open - low_open) * (s as i32) + 3) / 6)).clamp(0, 127)
-        })
-    };
+    let std_guitar_span = if use_8_strings { 58 } else { 53 };
+    let wide_non_guitar = !is_plucked || span > std_guitar_span;
 
+    tr.highest_note = if wide_non_guitar { 99 } else { 24 };
     tr.tuning = [0; 8];
-    for s in 0..7 {
-        let base = i32::from(OPEN_STRING_TO_MIDI_NOTE[s]);
-        tr.tuning[s] = (open_pitches[s] - base).clamp(-128, 127) as i8;
+
+    if wide_non_guitar {
+        // Monotonic overlapping ranges across 7 or 8 strings + highest_note=99 for max MIDI retention
+        let low_open = min_n.clamp(0, 108);
+        let spread_strings = if double_low_string && str_count >= 3 {
+            str_count - 1
+        } else {
+            str_count
+        };
+        let high_open = (max_n - 18)
+            .max(low_open + ((spread_strings as i32) - 1) * 4)
+            .min(127);
+        let denom = (spread_strings - 1).max(1) as i32;
+        for s in 0..str_count {
+            let step_idx = if double_low_string && str_count >= 3 {
+                s.saturating_sub(1) as i32
+            } else {
+                s as i32
+            };
+            let open_p = (low_open + (((high_open - low_open) * step_idx + denom / 2) / denom))
+                .clamp(0, 127);
+            let base = i32::from(OPEN_STRING_TO_MIDI_NOTE[s]);
+            tr.tuning[s] = (open_p - base).clamp(-128, 127) as i8;
+        }
+    } else {
+        let low_open = (max_n - std_guitar_span).max(0).min(min_n).clamp(0, 98);
+        const REL8: [i32; 8] = [0, 5, 10, 15, 20, 24, 29, 34];
+        for s in 0..str_count {
+            let open_p = (low_open + REL8[s]).clamp(0, 127);
+            let base = i32::from(OPEN_STRING_TO_MIDI_NOTE[s]);
+            tr.tuning[s] = (open_p - base).clamp(-128, 127) as i8;
+        }
     }
+}
+
+fn suggest_octave_shift_for_fretted(
+    spans: &[NoteSpan],
+    std_track: &Track,
+) -> i32 {
+    let str_count = (std_track.string_count as usize).clamp(1, MAX_TBT_STRINGS);
+    let mut min_open = i32::MAX;
+    let mut max_open = i32::MIN;
+    for s in 0..str_count {
+        let o = i32::from(std_track.open_string_midi(s))
+            + i32::from(std_track.transpose_half_steps);
+        min_open = min_open.min(o);
+        max_open = max_open.max(o);
+    }
+    let hi = max_open + i32::from(std_track.highest_note).clamp(1, 24);
+    let eval_oob = |shift: i32| -> usize {
+        spans
+            .iter()
+            .filter(|sp| {
+                let n = sp.note + shift;
+                n < min_open || n > hi
+            })
+            .count()
+    };
+    let oob_0 = eval_oob(0);
+    if oob_0 == 0 {
+        return 0;
+    }
+    let mut best_shift = 0;
+    let mut best_oob = oob_0;
+    for cand in [-12, 12, -24, 24] {
+        let oob = eval_oob(cand);
+        if oob < best_oob && oob * 3 <= oob_0 {
+            best_oob = oob;
+            best_shift = cand;
+        }
+    }
+    best_shift
+}
+
+fn track_fits_pitch_bounds(info: &SmfTrackInfo, tr: &Track, shift: i32) -> bool {
+    let str_count = (tr.string_count as usize).clamp(1, MAX_TBT_STRINGS);
+    let mut min_open = i32::MAX;
+    let mut max_open = i32::MIN;
+    for s in 0..str_count {
+        let o = i32::from(tr.open_string_midi(s)) + i32::from(tr.transpose_half_steps);
+        min_open = min_open.min(o);
+        max_open = max_open.max(o);
+    }
+    let highest = i32::from(tr.highest_note).clamp(1, 24);
+    let min_n = i32::from(info.min_note) + shift;
+    let max_n = i32::from(info.max_note) + shift;
+    min_n >= min_open && max_n <= max_open + highest
 }
 
 fn should_use_free_form(
     info: &SmfTrackInfo,
     std_track: &Track,
     mode: MidiImportTuningMode,
+    octave_shift: i32,
 ) -> bool {
     if std_track.is_drum {
         return false;
@@ -3148,24 +3799,10 @@ fn should_use_free_form(
         MidiImportTuningMode::Standard => false,
         MidiImportTuningMode::AlwaysFreeForm => true,
         MidiImportTuningMode::Smart => {
-            // Standard fretted instruments in MIDI: Guitars (24..=31), Basses (32..=39), Banjo (105).
-            let is_plucked_prog = matches!(info.program, 24..=39 | 105);
-            if !is_plucked_prog {
+            if !is_fretted_program(info.program) {
                 return true;
             }
-            let str_count = (std_track.string_count as usize).clamp(1, MAX_TBT_STRINGS);
-            let mut min_open = i32::MAX;
-            let mut max_open = i32::MIN;
-            for s in 0..str_count {
-                let o = i32::from(std_track.open_string_midi(s))
-                    + i32::from(std_track.transpose_half_steps);
-                min_open = min_open.min(o);
-                max_open = max_open.max(o);
-            }
-            let highest = i32::from(std_track.highest_note).clamp(1, 24);
-            let min_n = i32::from(info.min_note);
-            let max_n = i32::from(info.max_note);
-            min_n < min_open || max_n > max_open + highest
+            !track_fits_pitch_bounds(info, std_track, octave_shift)
         }
     }
 }
@@ -3181,9 +3818,11 @@ fn try_best_user_tuning_for_track(
     include_tempo_in_fx: bool,
     skip_initial_tempo: Option<u16>,
     settings: &MidiImportSettings,
+    allow_drops: bool,
 ) -> (Option<(Track, TrackImportOutput)>, usize) {
     let mut tested_count = 0usize;
-    let mut best: Option<((usize, u8, usize, usize, u8, String), Track, TrackImportOutput)> = None;
+    let mut best: Option<((usize, usize, u8, usize, usize, u8, String), Track, TrackImportOutput)> =
+        None;
 
     for preset in &settings.user_tunings {
         if preset.instrument_kind.is_drum() {
@@ -3209,7 +3848,9 @@ fn try_best_user_tuning_for_track(
             skip_initial_tempo,
             settings,
         );
-        if out.discarded_count > 0 {
+        let overflow_count: usize = out.overflow_groups.iter().map(|g| g.items.len()).sum();
+        let total_drops = out.discarded_count + overflow_count;
+        if !allow_drops && total_drops > 0 {
             continue;
         }
 
@@ -3227,6 +3868,7 @@ fn try_best_user_tuning_for_track(
         }
 
         let score = (
+            total_drops,
             out.out_of_bounds_count,
             u8::from(preset.instrument_kind != info.suggested_kind),
             max_fret,
@@ -3247,7 +3889,7 @@ fn try_best_user_tuning_for_track(
 }
 
 /// Builds a default new `Track` configuration for an imported MIDI track
-/// honoring `tuning_mode`, `try_user_tunings`, and `detect_non_ringing`.
+/// honoring `tuning_mode`, `user_tuning_mode`, `freeform_8strings`, `octave_shift`, and `detect_non_ringing`.
 pub fn configure_auto_new_track(
     smf: &Smf<'_>,
     info: &SmfTrackInfo,
@@ -3262,7 +3904,7 @@ pub fn configure_auto_new_track(
     tr.clean_program = info.program & 0x7F;
     tr.muted_program = tr.clean_program;
     if tr.is_drum {
-        tr.string_count = 7;
+        tr.string_count = if settings.freeform_8strings { 8 } else { 7 };
         tr.highest_note = 99;
         tr.display_midi_notes = true;
         tr.midi_channel_cfg = 9;
@@ -3273,26 +3915,58 @@ pub fn configure_auto_new_track(
         if settings.detect_non_ringing && detect_non_ringing_track(smf, info, ppq) {
             tr.dont_let_ring = true;
         }
-        if should_use_free_form(info, &tr, settings.tuning_mode) {
-            if settings.try_user_tunings {
-                let min_spaces = smf_required_plain_spaces_for_tracks(smf, ppq, &[info]);
-                let (_, plain_len) = build_bar_lines_from_smf(smf, ppq, min_spaces);
-                let (best, _) = try_best_user_tuning_for_track(
-                    smf,
-                    info,
-                    ppq,
-                    &tr,
-                    plain_len,
-                    false,
-                    false,
-                    None,
-                    settings,
-                );
-                if let Some((win_tr, _)) = best {
-                    return win_tr;
-                }
+        let oct_shift = if settings.octave_shift
+            && is_fretted_program(info.program)
+            && !matches!(settings.tuning_mode, MidiImportTuningMode::AlwaysFreeForm)
+        {
+            let spans = extract_track_note_spans(smf, info.smf_track_idx, info.midi_channel);
+            suggest_octave_shift_for_fretted(&spans, &tr)
+        } else {
+            0
+        };
+        let wants_free_form = should_use_free_form(info, &tr, settings.tuning_mode, oct_shift);
+        let require_custom = settings.user_tuning_mode == MidiImportUserTuningMode::RequireBestFit;
+        let prefer_custom = settings.user_tuning_mode == MidiImportUserTuningMode::PreferZeroDrop;
+
+        let should_try_custom = !settings.user_tunings.is_empty()
+            && ((require_custom && (wants_free_form || !track_fits_pitch_bounds(info, &tr, oct_shift)))
+                || (prefer_custom && wants_free_form));
+
+        if should_try_custom {
+            let min_spaces = smf_required_plain_spaces_for_tracks(smf, ppq, &[info]);
+            let (_, plain_len) = build_bar_lines_from_smf(smf, ppq, min_spaces);
+            let (best, _) = try_best_user_tuning_for_track(
+                smf,
+                info,
+                ppq,
+                &tr,
+                plain_len,
+                false,
+                false,
+                None,
+                settings,
+                require_custom,
+            );
+            if let Some((win_tr, _)) = best {
+                return win_tr;
             }
-            configure_free_form_7string(&mut tr, info.min_note, info.max_note);
+        }
+        if wants_free_form {
+            let spans = extract_track_note_spans(smf, info.smf_track_idx, info.midi_channel);
+            let low_poly = spans_have_low_polyphony(
+                &spans,
+                info.min_note,
+                info.max_note,
+                if settings.freeform_8strings { 8 } else { 7 },
+            );
+            configure_free_form_track(
+                &mut tr,
+                info.min_note,
+                info.max_note,
+                is_fretted_program(info.program),
+                settings.freeform_8strings,
+                low_poly,
+            );
         }
     }
     tr
@@ -3315,6 +3989,61 @@ fn fits_normal_grid(notes: &[f64], w_start: usize, w_len: usize) -> bool {
         used[idx as usize] = true;
     }
     true
+}
+
+fn eval_grid_cost(notes: &[f64], w_start: usize, den: u8, num: u8, is_normal: bool) -> Option<f64> {
+    if notes.is_empty() {
+        return Some(if is_normal { 0.0 } else { 100.0 });
+    }
+    let step = (den as f64) / (num as f64);
+    let max_err = match (den, num) {
+        (1, 1) => 0.18,
+        (4, 3) => 0.12,
+        (4, 5) => 0.08,
+        (4, 6) => 0.09,
+        (4, 7) => 0.07,
+        (2, 3) => 0.10,
+        (1, 2) | (1, 3) | (1, 4) => 0.10,
+        (6, 4) | (6, 8) | (6, 9) => 0.10,
+        _ => 0.09,
+    };
+    let mut counts = vec![0usize; num as usize];
+    let mut err_sum = 0.0f64;
+    let mut off_grid = 0usize;
+
+    for &p in notes {
+        let rel = p - (w_start as f64);
+        let slot_i = (rel / step).round() as isize;
+        if slot_i < 0 || slot_i >= num as isize {
+            return None;
+        }
+        let slot = slot_i as usize;
+        let target = (w_start as f64) + (slot as f64) * step;
+        let err = (p - target).abs();
+        if err > max_err {
+            return None;
+        }
+        counts[slot] += 1;
+        err_sum += err * err;
+        if (target - target.round()).abs() > 0.15 {
+            off_grid += 1;
+        }
+    }
+
+    let collisions: usize = counts.iter().map(|&c| c.saturating_sub(1)).sum();
+    if !is_normal && off_grid == 0 && collisions == 0 {
+        return None;
+    }
+    let bias = if is_normal {
+        0.0
+    } else if (den == 2 && num == 3) || (den == 4 && num == 3) || (den == 1 && num == 2) {
+        0.04
+    } else if den == 4 && num == 6 {
+        0.06
+    } else {
+        0.09
+    };
+    Some(err_sum + (collisions as f64) * 5.0 + bias)
 }
 
 fn try_fit_atr_window(
@@ -3366,15 +4095,54 @@ fn window_notes<'a>(sorted_plains: &'a [f64], w_start: usize, w_end: usize) -> &
     }
 }
 
-fn detect_spaces_with_atrs(
+fn estimate_global_phase_spaces(note_plains: &[f64]) -> f64 {
+    if note_plains.len() < 8 {
+        return 0.0;
+    }
+    let mut residuals: Vec<f64> = Vec::new();
+    for &p in note_plains.iter().take(256) {
+        let res = p - p.round();
+        residuals.push(res);
+    }
+    residuals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let med = residuals[residuals.len() / 2];
+    if med.abs() < 0.04 || med.abs() > 0.25 {
+        return 0.0;
+    }
+    let mean_before: f64 = residuals.iter().map(|r| r.abs()).sum::<f64>() / residuals.len() as f64;
+    let mean_after: f64 =
+        residuals.iter().map(|r| (r - med).abs()).sum::<f64>() / residuals.len() as f64;
+    if mean_after <= mean_before * 0.65 && mean_after < 0.06 {
+        med
+    } else {
+        0.0
+    }
+}
+
+fn detect_spaces_with_atrs_ex(
     groups: &[RichNoteGroup],
     bar_lines: &BTreeMap<usize, BarLine>,
     plain_len: usize,
     ticks_scale: f64,
-) -> (Vec<TrackSpace>, Vec<f64>) {
+    smart_rhythm_dp: bool,
+    collision_split: bool,
+) -> (Vec<TrackSpace>, Vec<f64>, f64) {
+    let raw_plains: Vec<f64> = groups
+        .iter()
+        .filter_map(|g| {
+            let p = ((g.tick as f64) * ticks_scale) / TBT_TICKS_PER_SPACE;
+            (p < (plain_len as f64)).then_some(p)
+        })
+        .collect();
+    let phase_spaces = if smart_rhythm_dp {
+        estimate_global_phase_spaces(&raw_plains)
+    } else {
+        0.0
+    };
+
     let mut note_plains: Vec<f64> = Vec::with_capacity(groups.len());
     for g in groups {
-        let p = ((g.tick as f64) * ticks_scale) / TBT_TICKS_PER_SPACE;
+        let p = ((((g.tick as f64) * ticks_scale) / TBT_TICKS_PER_SPACE) - phase_spaces).max(0.0);
         if p < (plain_len as f64) {
             if let Some(&last) = note_plains.last() {
                 if (p - last).abs() < 1e-3 {
@@ -3407,78 +4175,206 @@ fn detect_spaces_with_atrs(
         if b_end <= b_start {
             continue;
         }
-        let mut p = b_start;
-        while p < b_end {
-            if (p - b_start) % 4 == 0 && p + 4 <= b_end {
-                let wn = window_notes(&note_plains, p, p + 4);
-                if !wn.is_empty() && !fits_normal_grid(wn, p, 4) {
-                    let chosen = if try_fit_atr_window(wn, p, 4, 3, 0.11, 2, 1) {
-                        Some((4u8, 3u8))
-                    } else if try_fit_atr_window(wn, p, 4, 5, 0.08, 4, 3) {
-                        Some((4u8, 5u8))
-                    } else if try_fit_atr_window(wn, p, 4, 7, 0.07, 5, 4) {
-                        Some((4u8, 7u8))
+        let bar_len = b_end - b_start;
+
+        if smart_rhythm_dp && bar_len <= 64 {
+            // Bar-level DP over plain offsets 0..=bar_len
+            let mut dp = vec![f64::INFINITY; bar_len + 1];
+            let mut choice: Vec<Option<(usize, u8, u8)>> = vec![None; bar_len + 1];
+            dp[0] = 0.0;
+
+            for pos in 0..bar_len {
+                if !dp[pos].is_finite() {
+                    continue;
+                }
+                let abs_p = b_start + pos;
+
+                // Normal single space (always available)
+                {
+                    let wn = window_notes(&note_plains, abs_p, abs_p + 1);
+                    let mut coll_cnt = 0usize;
+                    if wn.len() > 1 {
+                        coll_cnt = wn.len() - 1;
+                    }
+                    let c = if let Some(ok_c) = eval_grid_cost(wn, abs_p, 1, 1, true) {
+                        ok_c
                     } else {
-                        None
+                        let err: f64 = wn.iter().map(|&x| (x - (abs_p as f64)).abs().powi(2)).sum();
+                        err + (coll_cnt as f64) * 5.0
                     };
-                    if let Some((den, num)) = chosen {
-                        let ratio = AtrRatio { den, num };
-                        let factor = ratio.factor();
-                        for _ in 0..num {
-                            let mut sp = TrackSpace::default();
-                            sp.atr = Some(ratio);
-                            spaces.push(sp);
-                            plain_starts.push(cur_plain_f);
-                            cur_plain_f += factor;
+                    if dp[pos] + c < dp[pos + 1] {
+                        dp[pos + 1] = dp[pos] + c;
+                        choice[pos + 1] = Some((1, 1, 1));
+                    }
+                }
+
+                // Sub-space ATR split on 1 plain space (32nds / 16th-triplets / 64ths)
+                {
+                    let wn = window_notes(&note_plains, abs_p, abs_p + 1);
+                    if !wn.is_empty() && !fits_normal_grid(wn, abs_p, 1) {
+                        for num in [2u8, 3u8, 4u8] {
+                            if num > 2 && !collision_split {
+                                continue;
+                            }
+                            if let Some(c) = eval_grid_cost(wn, abs_p, 1, num, false) {
+                                if dp[pos] + c < dp[pos + 1] {
+                                    dp[pos + 1] = dp[pos] + c;
+                                    choice[pos + 1] = Some((1, 1, num));
+                                }
+                            }
                         }
-                        p += 4;
-                        continue;
+                    }
+                }
+
+                // Half-beat (2 spaces): 2:3 16th triplets
+                if pos % 2 == 0 && pos + 2 <= bar_len {
+                    let wn = window_notes(&note_plains, abs_p, abs_p + 2);
+                    if !wn.is_empty() && !fits_normal_grid(wn, abs_p, 2) {
+                        if let Some(c) = eval_grid_cost(wn, abs_p, 2, 3, false) {
+                            if dp[pos] + c < dp[pos + 2] {
+                                dp[pos + 2] = dp[pos] + c;
+                                choice[pos + 2] = Some((2, 2, 3));
+                            }
+                        }
+                    }
+                }
+
+                // Quarter-beat (4 spaces): 4:3, 4:5, 4:6 sextuplets, 4:7
+                if pos % 4 == 0 && pos + 4 <= bar_len {
+                    let wn = window_notes(&note_plains, abs_p, abs_p + 4);
+                    if !wn.is_empty() && !fits_normal_grid(wn, abs_p, 4) {
+                        for num in [3u8, 6u8, 5u8, 7u8] {
+                            if let Some(c) = eval_grid_cost(wn, abs_p, 4, num, false) {
+                                if dp[pos] + c < dp[pos + 4] {
+                                    dp[pos + 4] = dp[pos] + c;
+                                    choice[pos + 4] = Some((4, 4, num));
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Compound dotted-quarter beat (6 spaces in 6/8, 9/8, 12/8 bars): 6:4 duplets, 6:8 quadruplets
+                if bar_len % 6 == 0 && pos % 6 == 0 && pos + 6 <= bar_len {
+                    let wn = window_notes(&note_plains, abs_p, abs_p + 6);
+                    if !wn.is_empty() && !fits_normal_grid(wn, abs_p, 6) {
+                        for num in [4u8, 8u8] {
+                            if let Some(c) = eval_grid_cost(wn, abs_p, 6, num, false) {
+                                if dp[pos] + c < dp[pos + 6] {
+                                    dp[pos + 6] = dp[pos] + c;
+                                    choice[pos + 6] = Some((6, 6, num));
+                                }
+                            }
+                        }
                     }
                 }
             }
 
-            if (p - b_start) % 2 == 0 && p + 2 <= b_end {
-                let wn = window_notes(&note_plains, p, p + 2);
-                if !wn.is_empty()
-                    && !fits_normal_grid(wn, p, 2)
-                    && try_fit_atr_window(wn, p, 2, 3, 0.09, 2, 1)
-                {
-                    let ratio = AtrRatio { den: 2, num: 3 };
+            let mut segs: Vec<(u8, u8)> = Vec::new();
+            let mut cur = bar_len;
+            while cur > 0 {
+                if let Some((step, den, num)) = choice[cur] {
+                    segs.push((den, num));
+                    cur -= step;
+                } else {
+                    segs.push((1, 1));
+                    cur -= 1;
+                }
+            }
+            segs.reverse();
+            for (den, num) in segs {
+                if den == 1 && num == 1 {
+                    spaces.push(TrackSpace::default());
+                    plain_starts.push(cur_plain_f);
+                    cur_plain_f += 1.0;
+                } else {
+                    let ratio = AtrRatio { den, num };
                     let factor = ratio.factor();
-                    for _ in 0..3 {
+                    for _ in 0..num {
                         let mut sp = TrackSpace::default();
                         sp.atr = Some(ratio);
                         spaces.push(sp);
                         plain_starts.push(cur_plain_f);
                         cur_plain_f += factor;
                     }
-                    p += 2;
+                }
+            }
+        } else {
+            let mut p = b_start;
+            while p < b_end {
+                if (p - b_start) % 4 == 0 && p + 4 <= b_end {
+                    let wn = window_notes(&note_plains, p, p + 4);
+                    if !wn.is_empty() && !fits_normal_grid(wn, p, 4) {
+                        let chosen = if try_fit_atr_window(wn, p, 4, 3, 0.11, 2, 1) {
+                            Some((4u8, 3u8))
+                        } else if try_fit_atr_window(wn, p, 4, 6, 0.09, 4, 2) {
+                            Some((4u8, 6u8))
+                        } else if try_fit_atr_window(wn, p, 4, 5, 0.08, 4, 3) {
+                            Some((4u8, 5u8))
+                        } else if try_fit_atr_window(wn, p, 4, 7, 0.07, 5, 4) {
+                            Some((4u8, 7u8))
+                        } else {
+                            None
+                        };
+                        if let Some((den, num)) = chosen {
+                            let ratio = AtrRatio { den, num };
+                            let factor = ratio.factor();
+                            for _ in 0..num {
+                                let mut sp = TrackSpace::default();
+                                sp.atr = Some(ratio);
+                                spaces.push(sp);
+                                plain_starts.push(cur_plain_f);
+                                cur_plain_f += factor;
+                            }
+                            p += 4;
+                            continue;
+                        }
+                    }
+                }
+
+                if (p - b_start) % 2 == 0 && p + 2 <= b_end {
+                    let wn = window_notes(&note_plains, p, p + 2);
+                    if !wn.is_empty()
+                        && !fits_normal_grid(wn, p, 2)
+                        && try_fit_atr_window(wn, p, 2, 3, 0.09, 2, 1)
+                    {
+                        let ratio = AtrRatio { den: 2, num: 3 };
+                        let factor = ratio.factor();
+                        for _ in 0..3 {
+                            let mut sp = TrackSpace::default();
+                            sp.atr = Some(ratio);
+                            spaces.push(sp);
+                            plain_starts.push(cur_plain_f);
+                            cur_plain_f += factor;
+                        }
+                        p += 2;
+                        continue;
+                    }
+                }
+
+                let wn = window_notes(&note_plains, p, p + 1);
+                if !wn.is_empty()
+                    && !fits_normal_grid(wn, p, 1)
+                    && try_fit_atr_window(wn, p, 1, 2, 0.09, 1, 1)
+                {
+                    let ratio = AtrRatio { den: 1, num: 2 };
+                    let factor = ratio.factor();
+                    for _ in 0..2 {
+                        let mut sp = TrackSpace::default();
+                        sp.atr = Some(ratio);
+                        spaces.push(sp);
+                        plain_starts.push(cur_plain_f);
+                        cur_plain_f += factor;
+                    }
+                    p += 1;
                     continue;
                 }
-            }
 
-            let wn = window_notes(&note_plains, p, p + 1);
-            if !wn.is_empty()
-                && !fits_normal_grid(wn, p, 1)
-                && try_fit_atr_window(wn, p, 1, 2, 0.09, 1, 1)
-            {
-                let ratio = AtrRatio { den: 1, num: 2 };
-                let factor = ratio.factor();
-                for _ in 0..2 {
-                    let mut sp = TrackSpace::default();
-                    sp.atr = Some(ratio);
-                    spaces.push(sp);
-                    plain_starts.push(cur_plain_f);
-                    cur_plain_f += factor;
-                }
+                spaces.push(TrackSpace::default());
+                plain_starts.push(cur_plain_f);
+                cur_plain_f += 1.0;
                 p += 1;
-                continue;
             }
-
-            spaces.push(TrackSpace::default());
-            plain_starts.push(cur_plain_f);
-            cur_plain_f += 1.0;
-            p += 1;
         }
     }
 
@@ -3487,28 +4383,18 @@ fn detect_spaces_with_atrs(
         plain_starts.push(0.0);
     }
 
-    (spaces, plain_starts)
+    (spaces, plain_starts, phase_spaces)
 }
 
-/// Converts one MIDI `(smf_track_idx, midi_channel)` stream into Rabit `TrackSpace`s
-/// matching `target_track`'s exact string count, tuning, transpose, and `is_drum` mode.
-#[allow(clippy::too_many_arguments)]
-pub fn convert_smf_track_into_spaces(
-    smf: &Smf<'_>,
-    info: &SmfTrackInfo,
-    ppq: u32,
-    target_track: &Track,
-    spaces_len: usize,
-    import_fx: bool,
-    include_tempo_in_fx: bool,
-    skip_initial_tempo: Option<u16>,
+fn build_rich_groups_from_spans(
+    spans: Vec<NoteSpan>,
+    ppq_safe: u32,
+    is_drum: bool,
+    guitar_context: bool,
     settings: &MidiImportSettings,
-) -> TrackImportOutput {
-    let ppq_safe = ppq.max(1);
-    let spans = extract_track_note_spans(smf, info.smf_track_idx, info.midi_channel);
-
-    // Estimate 75th-percentile normal velocity when muted-string detection is enabled.
-    let normal_vel: u8 = if settings.detect_muted_strings && !target_track.is_drum {
+    octave_shift: i32,
+) -> Vec<RichNoteGroup> {
+    let normal_vel: u8 = if (settings.detect_muted_strings || settings.soft_velocity) && !is_drum {
         let mut vels: Vec<u8> = spans
             .iter()
             .filter(|s| s.closed && s.end_tick.saturating_sub(s.start_tick) * 6 > ppq_safe)
@@ -3527,27 +4413,57 @@ pub fn convert_smf_track_into_spaces(
         96
     };
 
-    let mut groups: Vec<RichNoteGroup> = Vec::new();
+    let cluster_tol: u32 = if !settings.cluster_strums || is_drum {
+        0
+    } else if guitar_context {
+        (ppq_safe / 14).max(1)
+    } else {
+        (ppq_safe / 24).max(1)
+    };
+
+    let mut raw_clusters: Vec<(u32, Vec<(u32, GroupNoteItem)>)> = Vec::new();
     for s in spans {
         let dur = s.end_tick.saturating_sub(s.start_tick);
         let is_muted = settings.detect_muted_strings
-            && !target_track.is_drum
+            && !is_drum
+            && guitar_context
             && s.closed
             && (dur.saturating_mul(8) <= ppq_safe
                 || (dur.saturating_mul(5) <= ppq_safe
                     && u16::from(s.vel) * 100 <= u16::from(normal_vel) * 70
                     && s.vel < normal_vel));
+        let is_soft = settings.soft_velocity
+            && !is_drum
+            && !is_muted
+            && u16::from(s.vel) * 100 <= u16::from(normal_vel) * 72
+            && s.vel <= 78;
 
+        let shifted_note = (s.note + octave_shift).clamp(0, 127);
         let item = GroupNoteItem {
-            note: s.note,
+            note: shifted_note,
             end_tick: s.end_tick,
             closed: s.closed,
             is_muted,
+            is_soft,
         };
 
-        match groups.last_mut() {
-            Some(last) if last.tick == s.start_tick => {
-                if let Some(ex) = last.items.iter_mut().find(|i| i.note == item.note) {
+        let merge_into_last = match raw_clusters.last() {
+            Some((anchor_tick, entries)) => {
+                if s.start_tick == *anchor_tick {
+                    true
+                } else if cluster_tol > 0 && s.start_tick.saturating_sub(*anchor_tick) <= cluster_tol {
+                    // Do NOT merge rapid repeated notes of the exact same pitch (e.g. 32nd tremolo picking)
+                    !entries.iter().any(|(_, ex)| ex.note == item.note)
+                } else {
+                    false
+                }
+            }
+            None => false,
+        };
+
+        if merge_into_last {
+            if let Some((_, entries)) = raw_clusters.last_mut() {
+                if let Some((_, ex)) = entries.iter_mut().find(|(_, i)| i.note == item.note) {
                     if ex.is_muted && !item.is_muted {
                         *ex = item;
                     } else if !ex.closed && item.closed {
@@ -3555,44 +4471,102 @@ pub fn convert_smf_track_into_spaces(
                         ex.closed = true;
                     }
                 } else {
-                    last.items.push(item);
+                    entries.push((s.start_tick, item));
                 }
             }
-            _ => {
-                groups.push(RichNoteGroup {
-                    tick: s.start_tick,
-                    items: vec![item],
-                });
-            }
+        } else {
+            raw_clusters.push((s.start_tick, vec![(s.start_tick, item)]));
         }
-        if groups.len() >= HARD_MAX_EVENTS {
+        if raw_clusters.len() >= HARD_MAX_EVENTS {
             break;
         }
     }
 
+    let mut groups = Vec::with_capacity(raw_clusters.len());
+    for (anchor_tick, entries) in raw_clusters {
+        let mut strum_stroke = None;
+        if guitar_context && settings.infer_strums && entries.len() >= 3 {
+            let min_onset = entries.iter().map(|&(t, _)| t).min().unwrap_or(anchor_tick);
+            let max_onset = entries.iter().map(|&(t, _)| t).max().unwrap_or(anchor_tick);
+            if max_onset > min_onset {
+                if let (Some(low_entry), Some(high_entry)) = (
+                    entries.iter().min_by_key(|(_, it)| it.note),
+                    entries.iter().max_by_key(|(_, it)| it.note),
+                ) {
+                    if low_entry.0 < high_entry.0 {
+                        strum_stroke = Some(track_fx::STROKE_DOWN);
+                    } else if high_entry.0 < low_entry.0 {
+                        strum_stroke = Some(track_fx::STROKE_UP);
+                    }
+                }
+            }
+        }
+        let items: Vec<GroupNoteItem> = entries.into_iter().map(|(_, it)| it).collect();
+        groups.push(RichNoteGroup {
+            tick: anchor_tick,
+            items,
+            strum_stroke,
+        });
+    }
+    groups
+}
+
+/// Converts pre-grouped MIDI events into `TrackSpace`s & `TrackEffectChange`s.
+#[allow(clippy::too_many_arguments)]
+fn convert_groups_into_spaces(
+    smf: &Smf<'_>,
+    sources: &[(usize, u8)],
+    display_name: &str,
+    program: u8,
+    ppq_safe: u32,
+    groups: &[RichNoteGroup],
+    target_track: &Track,
+    spaces_len: usize,
+    import_fx: bool,
+    include_tempo_in_fx: bool,
+    skip_initial_tempo: Option<u16>,
+    settings: &MidiImportSettings,
+) -> TrackImportOutput {
     let plain_len = spaces_len.max(1);
     let ticks_scale = TBT_TICKS_PER_BEAT / (ppq_safe as f64);
-    let (mut spaces, space_plain_starts) = if settings.detect_atrs {
+    let (mut spaces, space_plain_starts, phase_spaces) = if settings.detect_atrs {
         let (bar_lines, _) = build_bar_lines_from_smf(smf, ppq_safe, plain_len);
-        detect_spaces_with_atrs(&groups, &bar_lines, plain_len, ticks_scale)
+        detect_spaces_with_atrs_ex(
+            groups,
+            &bar_lines,
+            plain_len,
+            ticks_scale,
+            settings.smart_rhythm_dp,
+            settings.collision_fallback,
+        )
     } else {
         let s = vec![TrackSpace::default(); plain_len];
         let p: Vec<f64> = (0..plain_len).map(|i| i as f64).collect();
-        (s, p)
+        (s, p, 0.0)
     };
     let len = spaces.len();
     let mut status = ConversionStatus::Success;
     let mut out_of_bounds_count = 0usize;
     let mut discarded_count = 0usize;
     let mut details = Vec::new();
+    let mut overflow_groups = Vec::new();
+    let mut suppressed_pb_ticks: HashSet<u32> = HashSet::new();
 
     let str_count = (target_track.string_count as usize).clamp(1, MAX_TBT_STRINGS);
     let strict_max = i32::from(target_track.highest_note).clamp(1, 99);
     let tuning = tuning_strings_for_track(target_track);
+    let guitar_context =
+        !target_track.is_drum && tuning_looks_fretted(&tuning, strict_max) && is_fretted_program(program);
+
+    let tick_to_plain = |tick: u32| -> f64 {
+        ((((tick as f64) * ticks_scale) / TBT_TICKS_PER_SPACE) - phase_spaces).max(0.0)
+    };
+
+    let mut strum_fx: Vec<(usize, u16)> = Vec::new();
 
     if target_track.is_drum {
-        for g in &groups {
-            let plain_pos = ((g.tick as f64) * ticks_scale) / TBT_TICKS_PER_SPACE;
+        for g in groups {
+            let plain_pos = tick_to_plain(g.tick);
             let sp_raw = map_plain_to_space_idx(plain_pos, &space_plain_starts);
             let mut sp = sp_raw.min(len - 1);
             if spaces[sp].notes.iter().any(|&v| v != 0)
@@ -3601,10 +4575,10 @@ pub fn convert_smf_track_into_spaces(
             {
                 sp += 1;
             }
-            let mut keys: Vec<i32> = g.items.iter().map(|it| it.note).collect();
-            keys.sort_unstable();
-            keys.dedup();
-            for k in keys {
+            let mut keys: Vec<(i32, bool)> = g.items.iter().map(|it| (it.note, it.is_soft)).collect();
+            keys.sort_unstable_by_key(|&(k, _)| k);
+            keys.dedup_by_key(|x| x.0);
+            for (k, _is_soft) in keys {
                 let mut placed = false;
                 for s in 0..str_count {
                     if spaces[sp].notes[s] == 0 {
@@ -3632,13 +4606,35 @@ pub fn convert_smf_track_into_spaces(
             .map(|g| g.items.iter().map(|it| it.note).collect())
             .collect();
         let group_slices: Vec<&[i32]> = note_vecs.iter().map(|v| v.as_slice()).collect();
-        let placements =
-            arrange_playable_sequence_flexible(&group_slices, &tuning, strict_max, 99, 0);
+        let group_ticks: Vec<u32> = groups.iter().map(|g| g.tick).collect();
+        let group_ends: Vec<Vec<(i32, u32, bool)>> = groups
+            .iter()
+            .map(|g| g.items.iter().map(|it| (it.note, it.end_tick, it.closed)).collect())
+            .collect();
+
+        let solve_mode = FretSolveMode {
+            guitar_ergonomic: guitar_context,
+            ergonomic_stretch: guitar_context && settings.ergonomic_stretch,
+            sustain_aware_strings: guitar_context && settings.sustain_aware_strings,
+            time_weighted_shifts: guitar_context && settings.time_weighted_shifts,
+            minimize_string_skips: guitar_context && settings.minimize_string_skips,
+        };
+        let placements = arrange_sequence_v2(
+            &group_slices,
+            Some(&group_ticks),
+            Some(&group_ends),
+            &tuning,
+            strict_max,
+            99,
+            0,
+            ppq_safe,
+            solve_mode,
+        );
 
         let mut placed_attacks: Vec<PlacedAttack> = Vec::new();
 
         for (gi, g) in groups.iter().enumerate() {
-            let plain_pos = ((g.tick as f64) * ticks_scale) / TBT_TICKS_PER_SPACE;
+            let plain_pos = tick_to_plain(g.tick);
             let sp_raw = map_plain_to_space_idx(plain_pos, &space_plain_starts);
             let mut sp = sp_raw.min(len - 1);
             if spaces[sp].notes.iter().any(|&v| v != 0)
@@ -3648,8 +4644,13 @@ pub fn convert_smf_track_into_spaces(
                 sp += 1;
             }
 
+            if let Some(stroke_id) = g.strum_stroke {
+                strum_fx.push((sp, stroke_id));
+            }
+
             let cand = &placements[gi];
             let mut used_items = vec![false; g.items.len()];
+            let mut overflow_items: Vec<OverflowNoteItem> = Vec::new();
 
             for (&ls, &fret) in &cand.chosen {
                 if ls < str_count && (0..=99).contains(&fret) {
@@ -3665,43 +4666,76 @@ pub fn convert_smf_track_into_spaces(
                         g.items[idx]
                     });
                     let is_muted = item.is_some_and(|it| it.is_muted);
+                    let is_soft = item.is_some_and(|it| it.is_soft);
 
-                    let target_sp = if spaces[sp].notes[ls] == 0 {
-                        Some(sp)
+                    // Primary target: planned string at `sp`, or fallback to another free string/space
+                    let mut chosen_spot: Option<(usize, usize, i32)> = if spaces[sp].notes[ls] == 0 {
+                        Some((sp, ls, fret))
+                    } else if settings.collision_fallback {
+                        let mut found = None;
+                        if let Some(alt_ls) = (0..str_count).find(|&s| {
+                            spaces[sp].notes[s] == 0
+                                && (0..=99).contains(&(sounding - tuning[s].open_note))
+                        }) {
+                            found = Some((sp, alt_ls, sounding - tuning[alt_ls].open_note));
+                        } else if sp + 1 < len {
+                            if spaces[sp + 1].notes[ls] == 0 {
+                                found = Some((sp + 1, ls, fret));
+                            } else if let Some(alt_ls) = (0..str_count).find(|&s| {
+                                spaces[sp + 1].notes[s] == 0
+                                    && (0..=99).contains(&(sounding - tuning[s].open_note))
+                            }) {
+                                found = Some((sp + 1, alt_ls, sounding - tuning[alt_ls].open_note));
+                            }
+                        }
+                        found
                     } else if sp + 1 < len && spaces[sp + 1].notes[ls] == 0 {
-                        Some(sp + 1)
+                        Some((sp + 1, ls, fret))
                     } else {
                         None
                     };
 
-                    if let Some(actual_sp) = target_sp {
+                    if let Some((actual_sp, actual_ls, actual_fret)) = chosen_spot.take() {
                         if is_muted {
-                            spaces[actual_sp].notes[ls] = MUTED_STRING;
+                            spaces[actual_sp].notes[actual_ls] = MUTED_STRING;
                         } else {
-                            if fret > strict_max {
+                            if actual_fret > strict_max {
                                 status.escalate(ConversionStatus::OutOfFretBounds);
                                 out_of_bounds_count += 1;
                             }
-                            spaces[actual_sp].notes[ls] = 0x80 | (fret as u8);
+                            spaces[actual_sp].notes[actual_ls] = 0x80 | (actual_fret as u8);
+                            if is_soft && spaces[actual_sp].effects[actual_ls] == 0 {
+                                spaces[actual_sp].effects[actual_ls] = 0x28;
+                            }
                             if let Some(it) = item {
-                                if it.closed {
-                                    placed_attacks.push(PlacedAttack {
-                                        sp: actual_sp,
-                                        ls,
-                                        end_tick: it.end_tick,
-                                    });
-                                }
+                                placed_attacks.push(PlacedAttack {
+                                    sp: actual_sp,
+                                    ls: actual_ls,
+                                    start_tick: g.tick,
+                                    end_tick: it.end_tick,
+                                    fret: actual_fret,
+                                    is_muted,
+                                    is_soft,
+                                });
                             }
                         }
-                    } else {
-                        status.escalate(ConversionStatus::PartialDiscarded);
-                        discarded_count += 1;
+                    } else if let Some(it) = item {
+                        if settings.split_and_consolidate {
+                            overflow_items.push(OverflowNoteItem {
+                                note: it.note,
+                                end_tick: it.end_tick,
+                                closed: it.closed,
+                                is_soft: it.is_soft,
+                            });
+                        } else {
+                            status.escalate(ConversionStatus::PartialDiscarded);
+                            discarded_count += 1;
+                        }
                     }
                 }
             }
 
-            // Handle any notes from this group not placed by DP:
-            // muted hits can still go on an unused string, whereas unplaced pitched notes are discarded.
+            // Rescue any notes left unplaced by DP (e.g. chords wider than unique frets or saturated polyphony)
             for (idx, it) in g.items.iter().enumerate() {
                 if used_items[idx] {
                     continue;
@@ -3711,9 +4745,137 @@ pub fn convert_smf_track_into_spaces(
                         spaces[sp].notes[free_ls] = MUTED_STRING;
                         continue;
                     }
+                } else if settings.collision_fallback {
+                    if let Some((best_ls, best_fret)) = (0..str_count)
+                        .filter_map(|s| {
+                            if spaces[sp].notes[s] == 0 {
+                                let f = it.note - tuning[s].open_note;
+                                if (0..=99).contains(&f) {
+                                    return Some((s, f));
+                                }
+                            }
+                            None
+                        })
+                        .min_by_key(|&(_, f)| (f > strict_max, f))
+                    {
+                        if best_fret > strict_max {
+                            status.escalate(ConversionStatus::OutOfFretBounds);
+                            out_of_bounds_count += 1;
+                        }
+                        spaces[sp].notes[best_ls] = 0x80 | (best_fret as u8);
+                        if it.is_soft && spaces[sp].effects[best_ls] == 0 {
+                            spaces[sp].effects[best_ls] = 0x28;
+                        }
+                        placed_attacks.push(PlacedAttack {
+                            sp,
+                            ls: best_ls,
+                            start_tick: g.tick,
+                            end_tick: it.end_tick,
+                            fret: best_fret,
+                            is_muted: false,
+                            is_soft: it.is_soft,
+                        });
+                        continue;
+                    }
                 }
-                status.escalate(ConversionStatus::PartialDiscarded);
-                discarded_count += 1;
+
+                if settings.split_and_consolidate {
+                    overflow_items.push(OverflowNoteItem {
+                        note: it.note,
+                        end_tick: it.end_tick,
+                        closed: it.closed,
+                        is_soft: it.is_soft,
+                    });
+                } else {
+                    status.escalate(ConversionStatus::PartialDiscarded);
+                    discarded_count += 1;
+                }
+            }
+
+            if !overflow_items.is_empty() {
+                overflow_groups.push(OverflowNoteGroup {
+                    tick: g.tick,
+                    items: overflow_items,
+                });
+            }
+        }
+
+        // Guitar articulations: Bends / Vibrato from PitchBend, and H/P/Slides from legato overlap
+        if guitar_context && settings.infer_guitar_articulations && !placed_attacks.is_empty() {
+            let pb_events = extract_pitch_bend_curves(smf, sources);
+            if !pb_events.is_empty() {
+                for att in &placed_attacks {
+                    if att.is_muted || !att.end_tick.gt(&att.start_tick) {
+                        continue;
+                    }
+                    let i0 = pb_events.partition_point(|&(t, _)| t < att.start_tick);
+                    let i1 = pb_events.partition_point(|&(t, _)| t <= att.end_tick);
+                    if i1 > i0 {
+                        let slice = &pb_events[i0..i1];
+                        let max_c = slice.iter().map(|&(_, c)| c).max().unwrap_or(0);
+                        let min_c = slice.iter().map(|&(_, c)| c).min().unwrap_or(0);
+                        // Vibrato: bidirectional oscillation >= +-35 cents with >= 3 samples
+                        if slice.len() >= 3 && max_c >= 35 && min_c <= -35 && max_c < 180 {
+                            if spaces[att.sp].effects[att.ls] == 0 {
+                                spaces[att.sp].effects[att.ls] = 0x7E; // '~' Vibrato
+                            }
+                            for &(t, _) in slice {
+                                suppressed_pb_ticks.insert(t);
+                            }
+                        } else if max_c >= 85 {
+                            if spaces[att.sp].effects[att.ls] == 0 {
+                                spaces[att.sp].effects[att.ls] = 0x62; // 'b' Bend
+                            }
+                            for &(t, _) in slice {
+                                suppressed_pb_ticks.insert(t);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Consecutive same-string legato Hammer-On / Pull-Off / Slides
+            let mut by_string: Vec<Vec<&PlacedAttack>> = vec![Vec::new(); str_count];
+            for att in &placed_attacks {
+                if !att.is_muted && att.ls < str_count {
+                    by_string[att.ls].push(att);
+                }
+            }
+            let legato_grace = (ppq_safe / 12).max(1);
+            let max_legato_gap_ticks = ppq_safe.saturating_mul(2);
+            for str_list in by_string.iter_mut() {
+                str_list.sort_by_key(|a| a.sp);
+                for w in str_list.windows(2) {
+                    let prev = w[0];
+                    let cur = w[1];
+                    if cur.sp <= prev.sp || cur.start_tick <= prev.start_tick {
+                        continue;
+                    }
+                    let df = cur.fret - prev.fret;
+                    if df == 0 {
+                        continue;
+                    }
+                    let dt = cur.start_tick.saturating_sub(prev.start_tick);
+                    if dt > max_legato_gap_ticks {
+                        continue;
+                    }
+                    let legato_touch = prev.end_tick.saturating_add(legato_grace) >= cur.start_tick;
+                    if !legato_touch {
+                        continue;
+                    }
+                    if spaces[prev.sp].effects[prev.ls] != 0 {
+                        continue;
+                    }
+                    if df >= 3 {
+                        spaces[prev.sp].effects[prev.ls] = 0x2F; // '/' Slide Up
+                    } else if df <= -3 {
+                        spaces[prev.sp].effects[prev.ls] = 0x5C; // '\' Slide Down
+                    } else if (1..=2).contains(&df) {
+                        spaces[prev.sp].effects[prev.ls] = 0x68; // 'h' Hammer On
+                    } else if (-2..=-1).contains(&df) {
+                        spaces[prev.sp].effects[prev.ls] = 0x70; // 'p' Pull Off
+                    }
+                }
             }
         }
 
@@ -3735,7 +4897,10 @@ pub fn convert_smf_track_into_spaces(
             }
 
             for att in placed_attacks {
-                let off_plain = ((att.end_tick as f64) * ticks_scale) / TBT_TICKS_PER_SPACE;
+                if att.end_tick <= att.start_tick {
+                    continue;
+                }
+                let off_plain = tick_to_plain(att.end_tick);
                 if off_plain >= (plain_len as f64) - 1e-4 {
                     continue;
                 }
@@ -3782,26 +4947,25 @@ pub fn convert_smf_track_into_spaces(
     if out_of_bounds_count > 0 {
         details.push(format!(
             "{} ({}): {} note(s) exceeded track highest fret ({}), so fret bounds were relaxed up to 99.",
-            info.name,
+            display_name,
             target_track.instrument_kind.label(),
             out_of_bounds_count,
             strict_max
         ));
     }
-    if discarded_count > 0 {
+    if discarded_count > 0 && overflow_groups.is_empty() {
         details.push(format!(
             "{} ({}): {} note(s) could not be mapped cleanly and had to be discarded.",
-            info.name,
+            display_name,
             target_track.instrument_kind.label(),
             discarded_count
         ));
     }
 
     let keep_dont_ring = settings.detect_non_ringing && target_track.dont_let_ring;
-    let track_effects = extract_smf_track_fx(
+    let mut track_effects = extract_streams_fx(
         smf,
-        info.smf_track_idx,
-        info.midi_channel,
+        sources,
         ppq_safe,
         0,
         len,
@@ -3812,7 +4976,18 @@ pub fn convert_smf_track_into_spaces(
         target_track.clean_program,
         keep_dont_ring,
         skip_initial_tempo,
+        &suppressed_pb_ticks,
     );
+    for (sp, stroke_id) in strum_fx {
+        push_dedup_fx(
+            &mut track_effects,
+            sp,
+            TrackEffectChange {
+                id: stroke_id,
+                value: 0,
+            },
+        );
+    }
 
     TrackImportOutput {
         status,
@@ -3821,7 +4996,206 @@ pub fn convert_smf_track_into_spaces(
         out_of_bounds_count,
         discarded_count,
         details,
+        overflow_groups,
     }
+}
+
+/// Converts one MIDI `(smf_track_idx, midi_channel)` stream into Rabit `TrackSpace`s
+/// matching `target_track`'s exact string count, tuning, transpose, and `is_drum` mode.
+#[allow(clippy::too_many_arguments)]
+pub fn convert_smf_track_into_spaces(
+    smf: &Smf<'_>,
+    info: &SmfTrackInfo,
+    ppq: u32,
+    target_track: &Track,
+    spaces_len: usize,
+    import_fx: bool,
+    include_tempo_in_fx: bool,
+    skip_initial_tempo: Option<u16>,
+    settings: &MidiImportSettings,
+) -> TrackImportOutput {
+    let ppq_safe = ppq.max(1);
+    let sources = [(info.smf_track_idx, info.midi_channel)];
+    let spans = extract_streams_note_spans_ex(smf, &sources, settings.sustain_pedal);
+    let str_count = (target_track.string_count as usize).clamp(1, MAX_TBT_STRINGS);
+    let strict_max = i32::from(target_track.highest_note).clamp(1, 99);
+    let tuning = tuning_strings_for_track(target_track);
+    let guitar_context =
+        !target_track.is_drum && tuning_looks_fretted(&tuning, strict_max) && is_fretted_program(info.program);
+
+    let octave_shift = if settings.octave_shift
+        && guitar_context
+        && matches!(settings.tuning_mode, MidiImportTuningMode::Smart | MidiImportTuningMode::Standard)
+    {
+        suggest_octave_shift_for_fretted(&spans, target_track)
+    } else {
+        0
+    };
+
+    let _ = str_count;
+    let groups = build_rich_groups_from_spans(
+        spans,
+        ppq_safe,
+        target_track.is_drum,
+        guitar_context,
+        settings,
+        octave_shift,
+    );
+
+    convert_groups_into_spaces(
+        smf,
+        &sources,
+        &info.name,
+        info.program,
+        ppq_safe,
+        &groups,
+        target_track,
+        spaces_len,
+        import_fx,
+        include_tempo_in_fx,
+        skip_initial_tempo,
+        settings,
+    )
+}
+
+#[derive(Clone)]
+struct ConsolidatedTrackStream {
+    primary: SmfTrackInfo,
+    sources: Vec<(usize, u8)>,
+    merged_names: Vec<String>,
+}
+
+fn consolidate_streams_to_limit(infos: Vec<SmfTrackInfo>, limit: usize) -> (Vec<ConsolidatedTrackStream>, usize) {
+    let mut buckets: Vec<ConsolidatedTrackStream> = infos
+        .into_iter()
+        .map(|info| {
+            let src = (info.smf_track_idx, info.midi_channel);
+            let nm = info.name.clone();
+            ConsolidatedTrackStream {
+                primary: info,
+                sources: vec![src],
+                merged_names: vec![nm],
+            }
+        })
+        .collect();
+
+    let mut merge_count = 0usize;
+    while buckets.len() > limit {
+        // Find the smallest pair of non-drum tracks (preferring matching program/family), or smallest pair overall.
+        let mut best_pair: Option<(i32, usize, usize)> = None;
+        for i in 0..buckets.len() {
+            for j in (i + 1)..buckets.len() {
+                if buckets[i].primary.is_drum != buckets[j].primary.is_drum {
+                    continue;
+                }
+                let same_prog = buckets[i].primary.program == buckets[j].primary.program;
+                let same_fam = (buckets[i].primary.program / 8) == (buckets[j].primary.program / 8);
+                let compat_bonus: i32 = if same_prog {
+                    0
+                } else if same_fam {
+                    1_000_000
+                } else {
+                    4_000_000
+                };
+                let size_cost = (buckets[i].primary.note_count + buckets[j].primary.note_count)
+                    .min(500_000) as i32;
+                let score = compat_bonus + size_cost;
+                if best_pair.is_none_or(|(bs, _, _)| score < bs) {
+                    best_pair = Some((score, i, j));
+                }
+            }
+        }
+        let Some((_, keep_i, rem_j)) = best_pair else {
+            break;
+        };
+        let removed = buckets.remove(rem_j);
+        let dst = &mut buckets[keep_i];
+        dst.sources.extend(removed.sources);
+        dst.merged_names.extend(removed.merged_names);
+        dst.primary.note_count += removed.primary.note_count;
+        dst.primary.min_note = dst.primary.min_note.min(removed.primary.min_note);
+        dst.primary.max_note = dst.primary.max_note.max(removed.primary.max_note);
+        merge_count += 1;
+    }
+
+    (buckets, merge_count)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_overflow_track(
+    smf: &Smf<'_>,
+    ppq: u32,
+    base_name: &str,
+    prog: u8,
+    ov_groups: Vec<OverflowNoteGroup>,
+    plain_space_count: usize,
+    next_uid: u64,
+    settings: &MidiImportSettings,
+) -> (Track, TrackImportOutput) {
+    let min_n = ov_groups
+        .iter()
+        .flat_map(|g| g.items.iter().map(|it| it.note))
+        .min()
+        .unwrap_or(40)
+        .clamp(0, 127) as u8;
+    let max_n = ov_groups
+        .iter()
+        .flat_map(|g| g.items.iter().map(|it| it.note))
+        .max()
+        .unwrap_or(80)
+        .clamp(0, 127) as u8;
+
+    let mut ov_tr = Track::new(
+        if settings.freeform_8strings {
+            InstrumentKind::Guitar8
+        } else {
+            InstrumentKind::Guitar7
+        },
+        plain_space_count,
+        next_uid,
+    );
+    ov_tr.clean_program = prog & 0x7F;
+    ov_tr.muted_program = ov_tr.clean_program;
+    ov_tr.ext_title = Some(format!("{base_name} (Voices 2)"));
+    configure_free_form_track(&mut ov_tr, min_n, max_n, false, settings.freeform_8strings, false);
+
+    let rich_ov: Vec<RichNoteGroup> = ov_groups
+        .into_iter()
+        .map(|g| RichNoteGroup {
+            tick: g.tick,
+            items: g
+                .items
+                .into_iter()
+                .map(|it| GroupNoteItem {
+                    note: it.note,
+                    end_tick: it.end_tick,
+                    closed: it.closed,
+                    is_muted: false,
+                    is_soft: it.is_soft,
+                })
+                .collect(),
+            strum_stroke: None,
+        })
+        .collect();
+
+    let mut ov_settings = settings.clone();
+    ov_settings.split_and_consolidate = false;
+    let mut ov_out = convert_groups_into_spaces(
+        smf,
+        &[],
+        &format!("{base_name} (Voices 2)"),
+        prog,
+        ppq.max(1),
+        &rich_ov,
+        &ov_tr,
+        plain_space_count,
+        false,
+        false,
+        None,
+        &ov_settings,
+    );
+    ov_tr.spaces = std::mem::take(&mut ov_out.spaces);
+    (ov_tr, ov_out)
 }
 
 /// Converts a complete Standard MIDI File into a brand new Rabit `Song`
@@ -3842,38 +5216,208 @@ pub fn convert_smf_to_song(
     let mut discarded_count = 0usize;
     let mut details = Vec::new();
 
-    if infos.len() > MAX_RABIT_TRACKS {
-        let skipped = infos.len() - MAX_RABIT_TRACKS;
-        infos.truncate(MAX_RABIT_TRACKS);
-        status.escalate(ConversionStatus::PartialDiscarded);
-        discarded_count += skipped;
-        details.push(format!(
-            "MIDI contains more than {MAX_RABIT_TRACKS} active tracks; skipped the last {skipped} track(s)."
-        ));
+    let all_refs: Vec<&SmfTrackInfo> = infos.iter().collect();
+    let min_spaces = smf_required_plain_spaces_for_tracks(smf, ppq, &all_refs);
+
+    let mut drum_merge_msg: Option<String> = None;
+    let infos_merged = if settings.split_and_consolidate {
+        let max_drum_poly = if settings.freeform_8strings { 8 } else { 7 };
+        let drum_indices: Vec<usize> = infos
+            .iter()
+            .enumerate()
+            .filter_map(|(i, inf)| if inf.is_drum { Some(i) } else { None })
+            .collect();
+        if drum_indices.len() >= 2 {
+            let mut by_tick: BTreeMap<u32, HashSet<i32>> = BTreeMap::new();
+            let mut drum_sources: Vec<(usize, u8)> = Vec::new();
+            for &di in &drum_indices {
+                drum_sources.push((infos[di].smf_track_idx, infos[di].midi_channel));
+            }
+            for s in extract_streams_note_spans_ex(smf, &drum_sources, false) {
+                by_tick.entry(s.start_tick).or_default().insert(s.note);
+            }
+            let max_sim_drum = by_tick.values().map(|s| s.len()).max().unwrap_or(1);
+            if max_sim_drum <= max_drum_poly {
+                let first_di = drum_indices[0];
+                let mut merged_primary = infos[first_di].clone();
+                let mut merged_names = Vec::with_capacity(drum_indices.len());
+                let mut total_notes = 0usize;
+                let mut min_d = 127u8;
+                let mut max_d = 0u8;
+                for &di in &drum_indices {
+                    let inf = &infos[di];
+                    merged_names.push(inf.name.clone());
+                    total_notes += inf.note_count;
+                    min_d = min_d.min(inf.min_note);
+                    max_d = max_d.max(inf.max_note);
+                    if merged_primary.program == 0 && inf.program != 0 {
+                        merged_primary.program = inf.program;
+                    }
+                }
+                merged_primary.note_count = total_notes;
+                merged_primary.min_note = min_d;
+                merged_primary.max_note = max_d;
+                merged_primary.name = if merged_primary.name.trim().is_empty() {
+                    "Drums (Ch 10)".to_string()
+                } else {
+                    format!("Drums ({})", merged_primary.name)
+                };
+
+                let drum_bucket = ConsolidatedTrackStream {
+                    primary: merged_primary,
+                    sources: drum_sources,
+                    merged_names,
+                };
+                let merged_cnt = drum_indices.len();
+                drum_merge_msg = Some(format!(
+                    "Combined {merged_cnt} Ch 10 drum track(s) into 1 Drum track (max {max_sim_drum} simultaneous hit(s))."
+                ));
+
+                let mut combined_infos: Vec<SmfTrackInfo> = Vec::with_capacity(infos.len() - merged_cnt + 1);
+                let mut inserted = false;
+                for (i, inf) in infos.into_iter().enumerate() {
+                    if inf.is_drum {
+                        if !inserted {
+                            combined_infos.push(drum_bucket.primary.clone());
+                            inserted = true;
+                        }
+                    } else {
+                        let _ = i;
+                        combined_infos.push(inf);
+                    }
+                }
+                (combined_infos, Some(drum_bucket))
+            } else {
+                (infos, None)
+            }
+        } else {
+            (infos, None)
+        }
+    } else {
+        (infos, None)
+    };
+    let (mut infos, merged_drum_bucket) = infos_merged;
+    if let Some(msg) = drum_merge_msg {
+        details.push(msg);
     }
 
-    let info_refs: Vec<&SmfTrackInfo> = infos.iter().collect();
-    let min_spaces = smf_required_plain_spaces_for_tracks(smf, ppq, &info_refs);
+    let streams: Vec<ConsolidatedTrackStream> = if infos.len() > MAX_RABIT_TRACKS {
+        if settings.split_and_consolidate {
+            let orig_len = infos.len();
+            let (mut buckets, merged_cnt) = consolidate_streams_to_limit(infos, MAX_RABIT_TRACKS);
+            if let Some(db) = &merged_drum_bucket {
+                for b in &mut buckets {
+                    if b.primary.is_drum && b.sources.len() == 1 && b.sources[0] == db.sources[0] {
+                        b.sources = db.sources.clone();
+                        b.merged_names = db.merged_names.clone();
+                    }
+                }
+            }
+            details.push(format!(
+                "MIDI had {orig_len} active tracks; consolidated {merged_cnt} compatible voice(s) to fit all streams into {MAX_RABIT_TRACKS} tracks."
+            ));
+            buckets
+        } else {
+            let skipped = infos.len() - MAX_RABIT_TRACKS;
+            infos.truncate(MAX_RABIT_TRACKS);
+            status.escalate(ConversionStatus::PartialDiscarded);
+            discarded_count += skipped;
+            details.push(format!(
+                "MIDI contains more than {MAX_RABIT_TRACKS} active tracks; skipped the last {skipped} track(s)."
+            ));
+            infos
+                .into_iter()
+                .map(|info| {
+                    let src = (info.smf_track_idx, info.midi_channel);
+                    let nm = info.name.clone();
+                    ConsolidatedTrackStream {
+                        primary: info,
+                        sources: vec![src],
+                        merged_names: vec![nm],
+                    }
+                })
+                .collect()
+        }
+    } else {
+        infos
+            .into_iter()
+            .map(|info| {
+                if info.is_drum {
+                    if let Some(db) = &merged_drum_bucket {
+                        return db.clone();
+                    }
+                }
+                let src = (info.smf_track_idx, info.midi_channel);
+                let nm = info.name.clone();
+                ConsolidatedTrackStream {
+                    primary: info,
+                    sources: vec![src],
+                    merged_names: vec![nm],
+                }
+            })
+            .collect()
+    };
+
     let (bar_lines, plain_space_count) = build_bar_lines_from_smf(smf, ppq, min_spaces);
     let initial_tempo = smf_initial_tempo(smf);
 
-    let mut tracks = Vec::with_capacity(infos.len());
-    for (idx, info) in infos.iter().enumerate() {
+    let mut tracks = Vec::with_capacity(MAX_RABIT_TRACKS);
+    let mut pending_overflow: Vec<(String, u8, Vec<OverflowNoteGroup>)> = Vec::new();
+
+    for (idx, bucket) in streams.iter().enumerate() {
+        let info = &bucket.primary;
+        let is_consolidated = bucket.sources.len() > 1;
         let mut tr = Track::new(info.suggested_kind, plain_space_count, (idx as u64) + 1);
         tr.clean_program = info.program & 0x7F;
         tr.muted_program = tr.clean_program;
+        if is_consolidated {
+            tr.ext_title = Some(format!(
+                "{} (+{})",
+                info.name,
+                bucket.sources.len() - 1
+            ));
+        }
 
-        if settings.detect_non_ringing && !tr.is_drum && detect_non_ringing_track(smf, info, ppq) {
+        if settings.detect_non_ringing
+            && !tr.is_drum
+            && !is_consolidated
+            && detect_non_ringing_track(smf, info, ppq)
+        {
             tr.dont_let_ring = true;
         }
 
         let mut precomputed: Option<TrackImportOutput> = None;
         if tr.is_drum {
-            // New-song MIDI imports with percussion default to a 7-string drum track.
-            tr.string_count = 7;
-        } else if should_use_free_form(info, &tr, settings.tuning_mode) {
+            tr.string_count = if settings.freeform_8strings { 8 } else { 7 };
+            tr.highest_note = 99;
+            tr.display_midi_notes = true;
+        } else {
+            let spans =
+                extract_streams_note_spans_ex(smf, &bucket.sources, settings.sustain_pedal);
+            let oct_shift = if settings.octave_shift
+                && !is_consolidated
+                && is_fretted_program(info.program)
+                && !matches!(settings.tuning_mode, MidiImportTuningMode::AlwaysFreeForm)
+            {
+                suggest_octave_shift_for_fretted(&spans, &tr)
+            } else {
+                0
+            };
+
+            let wants_free_form = is_consolidated
+                || should_use_free_form(info, &tr, settings.tuning_mode, oct_shift);
+            let require_custom =
+                settings.user_tuning_mode == MidiImportUserTuningMode::RequireBestFit;
+            let prefer_custom =
+                settings.user_tuning_mode == MidiImportUserTuningMode::PreferZeroDrop;
+            let should_try_custom = !settings.user_tunings.is_empty()
+                && !is_consolidated
+                && ((require_custom
+                    && (wants_free_form || !track_fits_pitch_bounds(info, &tr, oct_shift)))
+                    || (prefer_custom && wants_free_form));
+
             let mut used_user_tuning = false;
-            if settings.try_user_tunings {
+            if should_try_custom {
                 let (best, tested_count) = try_best_user_tuning_for_track(
                     smf,
                     info,
@@ -3884,43 +5428,126 @@ pub fn convert_smf_to_song(
                     idx == 0,
                     Some(initial_tempo),
                     settings,
+                    require_custom,
                 );
                 if let Some((win_tr, win_out)) = best {
                     tr = win_tr;
                     precomputed = Some(win_out);
                     used_user_tuning = true;
-                } else if tested_count > 0 {
+                } else if tested_count > 0 && prefer_custom {
                     details.push(format!(
-                        "{}: none of your {tested_count} saved custom tuning(s) could fit without dropping notes, so Free-Form 7-string tuning was used.",
+                        "{}: none of your {tested_count} saved custom tuning(s) could fit without dropping notes, so Free-Form tuning was used.",
                         info.name
                     ));
                 }
             }
-            if !used_user_tuning {
-                configure_free_form_7string(&mut tr, info.min_note, info.max_note);
+            if !used_user_tuning && wants_free_form {
+                let low_poly = spans_have_low_polyphony(
+                    &spans,
+                    info.min_note,
+                    info.max_note,
+                    if settings.freeform_8strings { 8 } else { 7 },
+                );
+                configure_free_form_track(
+                    &mut tr,
+                    info.min_note,
+                    info.max_note,
+                    !is_consolidated && is_fretted_program(info.program),
+                    settings.freeform_8strings,
+                    low_poly,
+                );
             }
         }
 
         let converted = precomputed.unwrap_or_else(|| {
-            convert_smf_track_into_spaces(
-                smf,
-                info,
-                ppq,
-                &tr,
-                plain_space_count,
-                true,
-                idx == 0,
-                Some(initial_tempo),
-                settings,
-            )
+            if is_consolidated {
+                let spans =
+                    extract_streams_note_spans_ex(smf, &bucket.sources, settings.sustain_pedal);
+                let groups = build_rich_groups_from_spans(
+                    spans,
+                    ppq.max(1),
+                    tr.is_drum,
+                    false,
+                    settings,
+                    0,
+                );
+                convert_groups_into_spaces(
+                    smf,
+                    &bucket.sources,
+                    &info.name,
+                    info.program,
+                    ppq.max(1),
+                    &groups,
+                    &tr,
+                    plain_space_count,
+                    true,
+                    idx == 0,
+                    Some(initial_tempo),
+                    settings,
+                )
+            } else {
+                convert_smf_track_into_spaces(
+                    smf,
+                    info,
+                    ppq,
+                    &tr,
+                    plain_space_count,
+                    true,
+                    idx == 0,
+                    Some(initial_tempo),
+                    settings,
+                )
+            }
         });
         status.escalate(converted.status);
         out_of_bounds_count += converted.out_of_bounds_count;
-        discarded_count += converted.discarded_count;
+        if converted.overflow_groups.is_empty() {
+            discarded_count += converted.discarded_count;
+        }
         details.extend(converted.details);
         tr.spaces = converted.spaces;
         tr.track_effects = converted.track_effects;
+        if !converted.overflow_groups.is_empty() {
+            pending_overflow.push((info.name.clone(), info.program, converted.overflow_groups));
+        }
         tracks.push(tr);
+    }
+
+    // Spill any >7/8-voice overflow chords onto spare track slots when available
+    for (base_name, prog, ov_groups) in pending_overflow {
+        if tracks.len() >= MAX_RABIT_TRACKS {
+            let unplaced: usize = ov_groups.iter().map(|g| g.items.len()).sum();
+            if unplaced > 0 {
+                status.escalate(ConversionStatus::PartialDiscarded);
+                discarded_count += unplaced;
+                details.push(format!(
+                    "{base_name}: {unplaced} dense polyphonic note(s) exceeded available strings and no spare track slot remained (16 track limit)."
+                ));
+            }
+            continue;
+        }
+
+        let next_uid = (tracks.len() as u64) + 1;
+        let (ov_tr, ov_out) = build_overflow_track(
+            smf,
+            ppq,
+            &base_name,
+            prog,
+            ov_groups,
+            plain_space_count,
+            next_uid,
+            settings,
+        );
+        status.escalate(ov_out.status);
+        out_of_bounds_count += ov_out.out_of_bounds_count;
+        discarded_count += ov_out.discarded_count;
+        details.push(format!(
+            "{base_name}: dense >{}-voice polyphony spilled cleanly onto a second track \"{}\".",
+            if settings.freeform_8strings { 8 } else { 7 },
+            ov_tr.ext_title.as_deref().unwrap_or(&base_name),
+        ));
+        details.extend(ov_out.details);
+        tracks.push(ov_tr);
     }
 
     let song = Song {

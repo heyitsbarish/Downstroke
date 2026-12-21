@@ -677,7 +677,7 @@
       <ul>
         <li><strong>Bar Lines (<kbd>|</kbd>):</strong> Toggles a standard bar divider at the cursor's plain-time position.</li>
         <li><strong>Double Bar / Staff Break (<kbd>&#8984;</kbd>+<kbd>B</kbd> or <kbd>&#8963;</kbd>+<kbd>K</kbd>):</strong> Toggles a double bar line / staff break marker.</li>
-        <li><strong>Repeats (<kbd>[</kbd> and <kbd>]</kbd>):</strong> Place an Open Repeat at the start of a section with <kbd>[</kbd>, and set a Close Repeat jump-back count (<code>1</code>–<code>99</code>, where <code>1</code> jumps back once to play the section twice) with <kbd>]</kbd>.</li>
+        <li><strong>Repeats (<kbd>[</kbd> and <kbd>]</kbd>):</strong> <kbd>[</kbd> places an Open Repeat at the start of the bar the cursor is in, and <kbd>]</kbd> sets a Close Repeat at its end with a jump-back count (<code>1</code>–<code>99</code>, where <code>1</code> jumps back once to play the section twice). Press the same key again to remove it; <strong>Create</strong> shows a tick next to a repeat that is already there. To put a repeat somewhere else, add a bar line there first, just like TabIt.</li>
         <li><strong>Add Bars &amp; Recreate Bar Lines:</strong> Use the <strong>Song</strong> menu to append/insert uniform bars or strip and rebuild regular bar spacing across the song.</li>
         <li><strong>Time at Cursor (<kbd>&#8984;</kbd>+<kbd>I</kbd>):</strong> Displays exact song timestamp at the cursor and total song duration in <code>MM:SS.cc</code>, reflecting whether repeats are enabled or ignored (plus a side-by-side comparison).</li>
       </ul>
@@ -801,8 +801,8 @@
         <div class="card">
           <h4>Track Properties (<kbd>&#8984;</kbd>+<kbd>A</kbd>)</h4>
           <ul>
-            <li><strong>Main Tab:</strong> Track name/title, Instrument type (<em>Guitar 6/7</em>, <em>Bass 4/5</em>, <em>Banjo 5</em>, <em>Drums 6</em>), MIDI Channel (<code>Auto</code> or forced <code>1</code>–<code>16</code>), MIDI Program / Ch 10 Drum Kit picker with emojis, Bank (CC0), Highest Fret, and Let Notes Ring.</li>
-            <li><strong>Tuning Tab:</strong> Choose built-in or user tuning presets, edit individual string offsets, or click <strong>Save Tuning...</strong> / <strong>Set as Default</strong> to store custom presets under <code>~/Library/Application Support/Downstroke/tuning/</code>.</li>
+            <li><strong>Main Tab:</strong> Track name/title, Instrument type (<em>Guitar 6/7/8</em>, <em>Bass 4/5</em>, <em>Banjo 5</em>, <em>Drums 6</em>), MIDI Channel (<code>Auto</code> or forced <code>1</code>–<code>16</code>), MIDI Program / Ch 10 Drum Kit picker with emojis (type to search the list), Bank (CC0), Highest Fret, and Let Notes Ring.</li>
+            <li><strong>Tuning Tab:</strong> String notes show flats (<code>Eb</code>, <code>Bb</code>) like TabIt. Choose built-in or user tuning presets, edit individual string offsets, or click <strong>Save Tuning...</strong> / <strong>Set as Default</strong> to store custom presets under <code>~/Library/Application Support/Downstroke/tuning/</code>.</li>
             <li><strong>Playback Tab:</strong> Set initial Volume, Pan, Modulation, Reverb, Chorus, Pitch Bend, and Channel Mode (<em>Force Bank</em>, etc.).</li>
           </ul>
         </div>
@@ -872,11 +872,11 @@
           </tr>
           <tr>
             <td><strong>Playback</strong></td>
-            <td>MIDI output selection (built-in Apple DLS Synth or any CoreMIDI destination), <em>Connect / Test</em> &amp; <em>Refresh Devices</em>, <em>Enable bank selection</em>, and full Metronome configuration.</td>
+            <td>MIDI output selection (built-in Apple DLS Synth or any CoreMIDI destination), <em>Connect / Test</em> &amp; <em>Refresh Devices</em>, <em>Enable bank selection</em>, full Metronome configuration, and <strong>Preview Note Duration</strong> (how long a note sounds when you type it; raise it for slow-attack sounds like string ensembles).</td>
           </tr>
           <tr>
             <td><strong>MIDI Import</strong></td>
-            <td>Tune new-song tuning strategy (<em>Standard</em>, <em>Smart</em>, or <em>Always Free-Form</em> 7-string range fit), automatic non-ringing track detection (preserving non-ringing status across subsequent instrument changes on the track), <strong>Attempt to detect alternate time regions (triplets, 32nds, tuplets)</strong> (enabled by default), muted string (<code>x</code>) hit detection, and duration-matching stop (<code>*</code>) placement with optional close-note suppression (1–3 spaces).</td>
+            <td>Tune new-song tuning strategy (<em>Standard</em>, <em>Smart</em>, or <em>Always Free-Form</em> range fit, using up to 8 strings), automatic non-ringing track detection (preserving non-ringing status across subsequent instrument changes on the track), <strong>Attempt to detect alternate time regions (triplets, 32nds, tuplets)</strong> (enabled by default), muted string (<code>x</code>) hit detection, and duration-matching stop (<code>*</code>) placement with optional close-note suppression (1–3 spaces).</td>
           </tr>
           <tr>
             <td><strong>Songs</strong></td>
@@ -896,10 +896,10 @@
 
       <h3>Importing &amp; Exporting Files</h3>
       <ul>
-        <li><strong>Import MIDI... &rarr; As a new song...:</strong> Converts a Standard MIDI (<code>.mid</code> / <code>.midi</code>) file directly into a new blank song using your <strong>Settings &rarr; MIDI Import</strong> preferences (including 7-string drum tracks for percussion, Free-Form 7-string tuning for wide-range/non-guitar tracks, non-ringing detection, and automatic Alternate-Time Region detection such as triplets <code>3:2</code>, dotted tuplets, and 32nd-note subdivisions <code>2:1</code>), chronological tempo/time-signature bar lines, and optional conversion notices if fret limits or polyphony required adjustment.</li>
+        <li><strong>Import MIDI... &rarr; As a new song...:</strong> Converts a Standard MIDI (<code>.mid</code> / <code>.midi</code>) file directly into a new blank song using your <strong>Settings &rarr; MIDI Import</strong> preferences (including drum tracks merged onto one percussion track, duplicate tracks combined into one, Free-Form tuning with up to 8 strings for wide-range/non-guitar tracks, playable fingerings that weigh hand travel, fret width and ringing strings, soft notes from quiet MIDI notes, non-ringing detection, and automatic Alternate-Time Region detection such as triplets <code>3:2</code>, dotted tuplets, and 32nd-note subdivisions <code>2:1</code>), chronological tempo/time-signature bar lines, and optional conversion notices if fret limits or polyphony required adjustment.</li>
         <li><strong>Import MIDI... &rarr; To current song...:</strong> Opens a dual-pane track mapper listing each active MIDI track (including split channels for Type 0 files). Map each checked stream to <code>(Nothing)</code>, a compatible existing track (either replacing from the start or inserting at the current cursor), or <strong>New Track...</strong> (opening Track Properties to pick instrument, tuning, and playback settings within Downstroke's 16-track limit). Drum tracks can only map to Drum tracks, and each existing track can hold at most one MIDI stream at a time. Toggle <strong>FX</strong> per track to import MIDI tempo, instrument, controller, and pitch-bend changes.</li>
         <li><strong>Export Standard MIDI (<code>.mid</code>):</strong> Export all tracks or just the current track (defaulting to the song's filename), with checkboxes for muted string events, Bank Select (CC0), and <strong>Include repeats</strong>.</li>
-        <li><strong>Export ASCII Text (<code>.txt</code>):</strong> Live-preview ASCII tablature with configurable line width (<code>40</code>–<code>140</code>), bar-line wrapping, one-click clipboard copy, and <code>.txt</code> file saving.</li>
+        <li><strong>Export ASCII Text (<code>.txt</code>):</strong> Live-preview ASCII tablature in a resizable window (so long lines are not wrapped), with configurable line width (<code>40</code>–<code>140</code>), bar-line wrapping, one-click clipboard copy, and <code>.txt</code> file saving.</li>
         <li><strong>Configuration Directory (<code>~/Library/Application Support/Downstroke/</code>):</strong>
           <ul>
             <li><code>options.json</code> — Global preferences and recent files (set <code>"debug": true</code> to write detailed <code>.tbt</code> parse/save reports to <code>~/Library/Application Support/Downstroke/debug/</code>).</li>

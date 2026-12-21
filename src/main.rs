@@ -24,6 +24,94 @@ pub mod embedded_songs {
     include!(concat!(env!("OUT_DIR"), "/embedded_tbts.rs"));
 }
 
+pub mod embedded_guide {
+    include!(concat!(env!("OUT_DIR"), "/embedded_guide.rs"));
+}
+
+fn write_if_changed(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Ok(existing) = std::fs::read(path) {
+        if existing == bytes {
+            return Ok(());
+        }
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, bytes)
+}
+
+#[cfg(target_os = "windows")]
+fn open_path_in_browser(path: &std::path::Path) -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    const SW_SHOWNORMAL: i32 = 1;
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut core::ffi::c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+
+    let op: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
+    let file: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let ret = unsafe {
+        ShellExecuteW(
+            core::ptr::null_mut(),
+            op.as_ptr(),
+            file.as_ptr(),
+            core::ptr::null(),
+            core::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if ret > 32 {
+        Ok(())
+    } else {
+        Err(format!("Failed to open user manual in browser (ShellExecuteW code {ret})."))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn open_path_in_browser(path: &std::path::Path) -> Result<(), String> {
+    std::process::Command::new("open")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed to open user manual in browser: {e}"))
+}
+
+#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+fn open_path_in_browser(path: &std::path::Path) -> Result<(), String> {
+    std::process::Command::new("xdg-open")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed to open user manual in browser: {e}"))
+}
+
+pub fn open_user_guide() -> Result<PathBuf, String> {
+    let html = embedded_guide::EMBEDDED_USER_GUIDE_HTML
+        .ok_or_else(|| "The User Manual was not embedded in this build.".to_string())?;
+    let base_dir = theme::AppOptions::app_data_dir()
+        .unwrap_or_else(|| std::env::temp_dir().join("rabit"));
+    let html_path = base_dir.join("USER_GUIDE.html");
+    write_if_changed(&html_path, html)
+        .map_err(|e| format!("Failed to write user manual to {}: {e}", html_path.display()))?;
+    for (rel, bytes) in embedded_guide::EMBEDDED_USER_GUIDE_ASSETS {
+        let asset_path = base_dir.join(rel);
+        let _ = write_if_changed(&asset_path, bytes);
+    }
+    open_path_in_browser(&html_path)?;
+    Ok(html_path)
+}
+
 #[cfg(has_embedded_logo)]
 pub const EMBEDDED_LOGO_PNG: Option<&[u8]> = Some(include_bytes!("../assets/logo.png"));
 #[cfg(not(has_embedded_logo))]

@@ -271,6 +271,7 @@ fn infer_instrument_kind(
             }
         }
         7 => InstrumentKind::Guitar7,
+        8 => InstrumentKind::Guitar8,
         _ => InstrumentKind::Guitar6,
     }
 }

@@ -169,6 +169,10 @@ pub struct MenuState {
     pub toolbar_labels: bool,
     pub beat_lines: bool,
     pub window_menus: bool,
+    /// Bar line before the cursor exists / carries an open repeat.
+    pub open_repeat: Option<bool>,
+    /// Bar line after the cursor exists / carries a close repeat.
+    pub close_repeat: Option<bool>,
 }
 
 impl MenuState {
@@ -186,6 +190,8 @@ impl MenuState {
             C::RemoveAtr => self.can_remove_atr,
             C::SaveAll | C::NextTab | C::PrevTab => self.multiple_tabs,
             C::Stop => self.is_playing,
+            C::ToggleOpenRepeat => self.open_repeat.is_some(),
+            C::RepeatClose => self.close_repeat.is_some(),
             _ => true,
         }
     }
@@ -200,6 +206,8 @@ impl MenuState {
             C::ToggleToolbarLabels => self.toolbar_labels,
             C::ToggleBeatLines => self.beat_lines,
             C::ToggleWindowMenus => self.window_menus,
+            C::ToggleOpenRepeat => self.open_repeat == Some(true),
+            C::RepeatClose => self.close_repeat == Some(true),
             _ => false,
         }
     }
@@ -361,8 +369,8 @@ pub fn app_menus() -> Vec<TopMenu> {
             nodes: vec![
                 Item(C::ToggleBarLine, "Bar Line", None),
                 Item(C::ToggleStaffBreak, "Double Bar / Staff Break", Some("Cmd+B")),
-                Item(C::ToggleOpenRepeat, "Open Repeat", Some("Ctrl+E")),
-                Item(C::RepeatClose, "Close Repeat…", Some("Ctrl+R")),
+                Check(C::ToggleOpenRepeat, "Open Repeat", Some("Ctrl+E")),
+                Check(C::RepeatClose, "Close Repeat…", Some("Ctrl+R")),
                 Sep,
                 Item(C::MutedString, "Muted String", None),
                 Item(C::StopString, "Stop String", None),
@@ -629,10 +637,13 @@ impl NativeMenu {
         }
     }
 
-    pub fn drain(&self) -> Vec<MenuCmd> {
+    pub fn drain(&mut self) -> Vec<MenuCmd> {
         let mut out = Vec::new();
         while let Ok(id) = self.rx.try_recv() {
             if let Some(cmd) = self.ids.get(&id) {
+                // AppKit flips a check item's tick on click; resync it from
+                // app state even when that state did not change.
+                self.checked_cache.remove(cmd);
                 out.push(*cmd);
             }
         }
@@ -644,6 +655,9 @@ impl NativeMenu {
             return;
         }
         if let Some(item) = self.items.get(&cmd) {
+            item.set_enabled(enabled);
+        }
+        if let Some(item) = self.checks.get(&cmd) {
             item.set_enabled(enabled);
         }
         self.enabled_cache.insert(cmd, enabled);
@@ -671,6 +685,7 @@ impl NativeMenu {
         }
         let checks: Vec<MenuCmd> = self.checks.keys().copied().collect();
         for cmd in checks {
+            self.set_enabled(cmd, st.enabled(cmd));
             self.set_checked(cmd, st.checked(cmd));
         }
 
@@ -780,12 +795,14 @@ impl RabitApp {
             toolbar_labels: self.options.display_toolbar_labels,
             beat_lines: self.options.active_show_subdivision_lines(),
             window_menus: self.options.show_window_menus,
+            open_repeat: ed.cursor_open_repeat_bar().map(|(_, on)| on),
+            close_repeat: ed.cursor_close_repeat_bar().map(|(_, on, _)| on),
         }
     }
 
     /// Drains native menu events, then refreshes enabled/checked state.
     pub(super) fn process_native_menu(&mut self, ctx: &egui::Context) {
-        let Some(menu) = self.native_menu.as_ref() else {
+        let Some(menu) = self.native_menu.as_mut() else {
             return;
         };
         let cmds = menu.drain();
@@ -951,20 +968,7 @@ impl RabitApp {
             C::ToggleBarLine => self.current_editor_mut().toggle_barline_at_cursor(),
             C::ToggleStaffBreak => self.current_editor_mut().toggle_staff_break(),
             C::ToggleOpenRepeat => self.current_editor_mut().toggle_open_repeat(),
-            C::RepeatClose => {
-                let init_cnt = {
-                    let ed = self.current_editor();
-                    let plain = ed
-                        .current_track()
-                        .map_or(0, |t| t.track_space_to_plain(ed.cursor.space_idx));
-                    ed.song
-                        .bar_lines
-                        .get(&plain)
-                        .filter(|b| b.is_close_repeat && b.repeat_count >= 1)
-                        .map_or(1, |b| b.repeat_count)
-                };
-                self.dialog = ActiveDialog::RepeatClose { count: init_cnt };
-            }
+            C::RepeatClose => self.handle_repeat_close_action(),
             C::CreateAtr => self.open_atr_dialog(),
             C::RemoveAtr => {
                 if let Err(msg) = self.current_editor_mut().remove_atr() {
@@ -1052,7 +1056,7 @@ impl RabitApp {
 }
 
 /// Opens the bundled HTML user guide in the default browser.
-fn open_user_guide() {
+pub fn open_user_guide() {
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {

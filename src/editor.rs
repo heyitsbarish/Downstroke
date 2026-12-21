@@ -1,7 +1,8 @@
 use crate::midi2tab::{
-    build_bar_lines_from_smf, convert_smf_track_into_spaces, detect_non_ringing_track,
-    retarget_clipboard_spaces, smf_initial_tempo, smf_ppq, smf_required_plain_spaces_for_tracks,
-    ConversionStatus, MidiImportSettings, SmfTrackInfo, MAX_RABIT_TRACKS,
+    build_bar_lines_from_smf, build_overflow_track, convert_smf_track_into_spaces,
+    detect_non_ringing_track, retarget_clipboard_spaces, smf_initial_tempo, smf_ppq,
+    smf_required_plain_spaces_for_tracks, ConversionStatus, MidiImportSettings,
+    OverflowNoteGroup, SmfTrackInfo, MAX_RABIT_TRACKS,
 };
 use crate::model::{
     track_fx, AtrRatio, BarLine, InstrumentKind, Song, Track, TrackEffectChange, TrackSpace,
@@ -1724,28 +1725,53 @@ impl EditorState {
         entry.is_double_bar = !entry.is_double_bar;
     }
 
+    pub fn cursor_open_repeat_bar(&self) -> Option<(usize, bool)> {
+        let tr = self.current_track()?;
+        let plain = tr.track_space_to_plain(self.cursor.space_idx);
+        let pos = self.song.preceding_bar_line_pos(plain)?;
+        let active = self.song.bar_lines.get(&pos)?.is_open_repeat;
+        Some((pos, active))
+    }
+
+    pub fn cursor_close_repeat_bar(&self) -> Option<(usize, bool, u8)> {
+        let tr = self.current_track()?;
+        let plain = tr.track_space_to_plain(self.cursor.space_idx);
+        let pos = self.song.next_bar_line_pos(plain)?;
+        let bl = self.song.bar_lines.get(&pos)?;
+        Some((pos, bl.is_close_repeat, bl.repeat_count.max(1)))
+    }
+
     pub fn toggle_open_repeat(&mut self) {
         let Some(tr) = self.current_track() else { return };
         let plain = tr.track_space_to_plain(self.cursor.space_idx);
+        let Some(pos) = self.song.preceding_bar_line_pos(plain) else {
+            self.status_notice =
+                Some("No bar line before cursor. Add a bar line first.".to_string());
+            return;
+        };
         self.push_undo();
-        let entry = self.song.bar_lines.entry(plain).or_default();
-        entry.is_open_repeat = !entry.is_open_repeat;
+        if let Some(entry) = self.song.bar_lines.get_mut(&pos) {
+            entry.is_open_repeat = !entry.is_open_repeat;
+        }
     }
 
     pub fn set_close_repeat(&mut self, repeat_count: Option<u8>) {
         let Some(tr) = self.current_track() else { return };
         let plain = tr.track_space_to_plain(self.cursor.space_idx);
-        if plain == 0 {
+        let Some(pos) = self.song.next_bar_line_pos(plain) else {
+            self.status_notice =
+                Some("No bar line after cursor. Add a bar line first.".to_string());
             return;
-        }
+        };
         self.push_undo();
-        let entry = self.song.bar_lines.entry(plain).or_default();
-        if let Some(count) = repeat_count {
-            entry.is_close_repeat = true;
-            entry.repeat_count = count.clamp(1, 99);
-        } else {
-            entry.is_close_repeat = false;
-            entry.repeat_count = 1;
+        if let Some(entry) = self.song.bar_lines.get_mut(&pos) {
+            if let Some(count) = repeat_count {
+                entry.is_close_repeat = true;
+                entry.repeat_count = count.clamp(1, 99);
+            } else {
+                entry.is_close_repeat = false;
+                entry.repeat_count = 1;
+            }
         }
     }
 
@@ -2058,6 +2084,7 @@ impl EditorState {
             details: Vec::new(),
         };
         let mut tempo_fx_assigned = false;
+        let mut pending_overflow: Vec<(String, u8, Vec<OverflowNoteGroup>)> = Vec::new();
 
         for m in active {
             let include_tempo = m.import_fx && !tempo_fx_assigned;
@@ -2122,7 +2149,15 @@ impl EditorState {
                     );
                     summary.status.escalate(converted.status);
                     summary.out_of_bounds_count += converted.out_of_bounds_count;
-                    summary.discarded_count += converted.discarded_count;
+                    if converted.overflow_groups.is_empty() {
+                        summary.discarded_count += converted.discarded_count;
+                    } else {
+                        pending_overflow.push((
+                            m.info.name.clone(),
+                            m.info.program,
+                            converted.overflow_groups,
+                        ));
+                    }
                     summary.details.extend(converted.details);
 
                     let tr = &mut self.song.tracks[ti];
@@ -2217,7 +2252,15 @@ impl EditorState {
                     );
                     summary.status.escalate(converted.status);
                     summary.out_of_bounds_count += converted.out_of_bounds_count;
-                    summary.discarded_count += converted.discarded_count;
+                    if converted.overflow_groups.is_empty() {
+                        summary.discarded_count += converted.discarded_count;
+                    } else {
+                        pending_overflow.push((
+                            m.info.name.clone(),
+                            m.info.program,
+                            converted.overflow_groups,
+                        ));
+                    }
                     summary.details.extend(converted.details);
 
                     let total_sp = self.song.plain_space_count.max(16);
@@ -2241,6 +2284,54 @@ impl EditorState {
                     self.song.tracks.push(new_tr);
                     summary.imported_count += 1;
                 }
+            }
+        }
+
+        if settings.split_and_consolidate {
+            for (base_name, prog, ov_groups) in pending_overflow {
+                if self.song.tracks.len() >= MAX_RABIT_TRACKS {
+                    let unplaced: usize = ov_groups.iter().map(|g| g.items.len()).sum();
+                    if unplaced > 0 {
+                        summary.status.escalate(ConversionStatus::PartialDiscarded);
+                        summary.discarded_count += unplaced;
+                        summary.details.push(format!(
+                            "{base_name}: {unplaced} dense polyphonic note(s) exceeded available strings and no spare track slot remained (16 track limit)."
+                        ));
+                    }
+                    continue;
+                }
+
+                let uid = self.next_uid;
+                self.next_uid += 1;
+                let (mut ov_tr, ov_out) = build_overflow_track(
+                    smf,
+                    ppq,
+                    &base_name,
+                    prog,
+                    ov_groups,
+                    midi_aligned_len,
+                    uid,
+                    settings,
+                );
+                let ov_spaces = std::mem::take(&mut ov_tr.spaces);
+                let total_sp = self.song.plain_space_count.max(16);
+                ov_tr.spaces = vec![TrackSpace::default(); total_sp];
+                ov_tr.track_effects.clear();
+                let end_sp = (insert_plain + midi_aligned_len).min(ov_tr.spaces.len());
+                if insert_plain <= end_sp {
+                    ov_tr.spaces.splice(insert_plain..end_sp, ov_spaces);
+                }
+                summary.status.escalate(ov_out.status);
+                summary.out_of_bounds_count += ov_out.out_of_bounds_count;
+                summary.discarded_count += ov_out.discarded_count;
+                summary.details.push(format!(
+                    "{base_name}: dense >{}-voice polyphony spilled cleanly onto a second track \"{}\".",
+                    if settings.freeform_8strings { 8 } else { 7 },
+                    ov_tr.ext_title.as_deref().unwrap_or(&base_name),
+                ));
+                summary.details.extend(ov_out.details);
+                self.song.tracks.push(ov_tr);
+                summary.imported_count += 1;
             }
         }
 

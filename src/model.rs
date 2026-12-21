@@ -16,6 +16,7 @@ pub enum InstrumentKind {
     Guitar6,
     Drums6,
     Guitar7,
+    Guitar8,
 }
 
 impl InstrumentKind {
@@ -27,6 +28,7 @@ impl InstrumentKind {
             Self::Guitar6 => "6 - Guitar",
             Self::Drums6 => "6 - Drums",
             Self::Guitar7 => "7 - Guitar",
+            Self::Guitar8 => "8 - Guitar",
         }
     }
 
@@ -36,6 +38,7 @@ impl InstrumentKind {
             Self::Bass5 | Self::Banjo5 => 5,
             Self::Guitar6 | Self::Drums6 => 6,
             Self::Guitar7 => 7,
+            Self::Guitar8 => 8,
         }
     }
 
@@ -48,7 +51,7 @@ impl InstrumentKind {
             Self::Bass4 | Self::Bass5 => 34,
             Self::Banjo5 => 105,
             Self::Drums6 => 0,
-            Self::Guitar6 | Self::Guitar7 => 27,
+            Self::Guitar6 | Self::Guitar7 | Self::Guitar8 => 27,
         }
     }
 
@@ -441,7 +444,7 @@ impl Track {
         if self.display_midi_notes {
             pitch.to_string()
         } else {
-            midi_note_name(pitch, false).0.to_string()
+            midi_note_name(pitch, true).0.to_string()
         }
     }
 
@@ -453,7 +456,7 @@ impl Track {
         if self.display_midi_notes {
             (pitch.to_string(), 0)
         } else {
-            let name = midi_note_name(pitch, false).0.to_string();
+            let name = midi_note_name(pitch, true).0.to_string();
             let oct_offset = ((i32::from(pitch) / 12) - 3) as i8;
             (name, oct_offset)
         }
@@ -713,6 +716,19 @@ impl Song {
             .copied()
             .filter(|&k| k < self.plain_space_count)
             .collect()
+    }
+
+    /// Finds the bar line at or immediately preceding `plain` (used by Repeat Open).
+    pub fn preceding_bar_line_pos(&self, plain: usize) -> Option<usize> {
+        self.bar_lines.range(..=plain).next_back().map(|(&pos, _)| pos)
+    }
+
+    /// Finds the next bar line strictly after `plain` (used by Repeat Close).
+    pub fn next_bar_line_pos(&self, plain: usize) -> Option<usize> {
+        self.bar_lines
+            .range(plain.saturating_add(1)..)
+            .next()
+            .map(|(&pos, _)| pos)
     }
 
     pub fn is_effectively_blank(&self) -> bool {
@@ -976,6 +992,11 @@ pub fn tuning_presets_for(kind: InstrumentKind) -> &'static [TuningPreset] {
         InstrumentKind::Guitar7 => &[
             TuningPreset { name: "(Standard)", offsets: [-5, -5, -5, -5, -4, -5, 64, 0] },
             TuningPreset { name: "Dropped A", offsets: [-7, -5, -5, -5, -4, -5, 64, 0] },
+        ],
+        InstrumentKind::Guitar8 => &[
+            TuningPreset { name: "(Standard F#1)", offsets: [-10, -10, -10, -10, -9, -9, 59, 64] },
+            TuningPreset { name: "Dropped E (E1)", offsets: [-12, -10, -10, -10, -9, -9, 59, 64] },
+            TuningPreset { name: "Half-Step Down (F1)", offsets: [-11, -11, -11, -11, -10, -10, 58, 63] },
         ],
         InstrumentKind::Bass4 => &[
             TuningPreset { name: "(Standard)", offsets: [-12, -12, -12, -12, 0, 0, 0, 0] },

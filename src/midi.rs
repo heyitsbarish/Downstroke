@@ -14,7 +14,7 @@ use std::fs::File;
 use std::fs::OpenOptions;
 #[cfg(not(target_os = "macos"))]
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -136,6 +136,7 @@ pub struct MidiEngine {
     stop_flag: Arc<AtomicBool>,
     play_thread: Option<JoinHandle<()>>,
     preview_notes: Arc<Mutex<Vec<(usize, u8, u8)>>>,
+    preview_gen: Arc<AtomicU64>,
 }
 
 impl Default for MidiEngine {
@@ -155,6 +156,7 @@ impl MidiEngine {
             stop_flag: Arc::new(AtomicBool::new(false)),
             play_thread: None,
             preview_notes: Arc::new(Mutex::new(Vec::new())),
+            preview_gen: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -623,10 +625,16 @@ impl MidiEngine {
             *prev = triggered.clone();
         }
 
+        let gen = self.preview_gen.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
         if !triggered.is_empty() {
             let conn_clone = Arc::clone(&self.conn);
+            let gen_clone = Arc::clone(&self.preview_gen);
+            let dur_ms = u64::from(opts.preview_note_duration_ms.clamp(100, 5000));
             thread::spawn(move || {
-                thread::sleep(Duration::from_millis(320));
+                thread::sleep(Duration::from_millis(dur_ms));
+                if gen_clone.load(Ordering::SeqCst) != gen {
+                    return;
+                }
                 for (_ti, ch, note) in triggered {
                     Self::send_raw(&conn_clone, &[0x80 | ch, note, 0]);
                 }
