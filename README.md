@@ -50,19 +50,19 @@ Alternate-time regions show their ratio on the track:
 
 All track effects in one place:
 
-<p align="center"><img src="macos/screenshots/track-effects.png" width="718" alt="Track effects dialog"></p>
+<p align="center"><img src="macos/screenshots/track-effects.png" width="742" alt="Track effects dialog"></p>
 
 Fades and slides, with a choice of curves:
 
-<p align="center"><img src="macos/screenshots/fade-slide-effect.png" width="478" alt="Fade and slide dialog"></p>
+<p align="center"><img src="macos/screenshots/fade-slide-effect.png" width="462" alt="Fade and slide dialog"></p>
 
 Tunings, with options for notes already on the track:
 
-<p align="center"><img src="macos/screenshots/track-properties.png" width="498" alt="Track tuning settings"></p>
+<p align="center"><img src="macos/screenshots/track-properties.png" width="502" alt="Track tuning settings"></p>
 
 Themes you can edit and share:
 
-<p align="center"><img src="macos/screenshots/options-themes-songs.png" width="833" alt="Theme settings and About panel"></p>
+<p align="center"><img src="macos/screenshots/options-themes-songs.png" width="824" alt="Theme settings and About panel"></p>
 
 ## Download
 
