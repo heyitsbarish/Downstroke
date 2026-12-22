@@ -5206,7 +5206,7 @@ pub fn convert_smf_to_song(
     settings: &MidiImportSettings,
 ) -> Result<SongImportOutput, String> {
     let ppq = smf_ppq(smf)?;
-    let mut infos = inspect_smf_tracks(smf);
+    let infos = inspect_smf_tracks(smf);
     if infos.is_empty() {
         return Err("This MIDI file contains no note events to import.".to_string());
     }
@@ -5763,4 +5763,581 @@ pub fn retarget_clipboard_spaces(
         discarded_count,
         details,
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MergeSourceAction {
+    RemoveIfSuccessful,
+    Keep,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MergeDestMode {
+    Auto,
+    NewCustom,
+    Existing(usize),
+}
+
+#[derive(Clone, Debug)]
+pub struct MergeTracksResult {
+    pub merged_track: Track,
+    pub notes_mapped: usize,
+    pub dropped_count: usize,
+    pub out_of_bounds_count: usize,
+    pub fx_merged_count: usize,
+    pub atr_regions_preserved: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct Rat {
+    num: i64,
+    den: i64,
+}
+
+impl Rat {
+    fn gcd(mut a: i64, mut b: i64) -> i64 {
+        a = a.abs();
+        b = b.abs();
+        while b != 0 {
+            let t = a % b;
+            a = b;
+            b = t;
+        }
+        a.max(1)
+    }
+
+    fn new(num: i64, den: i64) -> Self {
+        let d = den.max(1);
+        let g = Self::gcd(num, d);
+        Self { num: num / g, den: d / g }
+    }
+
+    fn int(v: i64) -> Self {
+        Self { num: v, den: 1 }
+    }
+
+    fn add(self, other: Self) -> Self {
+        Self::new(self.num * other.den + other.num * self.den, self.den * other.den)
+    }
+
+    fn from_atr(atr: Option<AtrRatio>) -> Self {
+        match atr {
+            Some(a) if !a.is_normal() => Self::new(i64::from(a.den.max(1)), i64::from(a.num.max(1))),
+            _ => Self::int(1),
+        }
+    }
+
+    fn floor_usize(self) -> usize {
+        if self.num <= 0 {
+            0
+        } else {
+            (self.num / self.den) as usize
+        }
+    }
+}
+
+/// Merges `source_indices` (plus the destination track when `dest_mode` is `Existing`)
+/// onto a single `Track`, detecting conflicting Alternate-Time Regions (ATRs) before modifying state.
+pub fn merge_song_tracks(
+    song: &Song,
+    source_indices: &[usize],
+    dest_mode: &MergeDestMode,
+    custom_dest: Option<&Track>,
+    merge_fx: bool,
+    settings: &MidiImportSettings,
+) -> Result<MergeTracksResult, String> {
+    let mut participating: Vec<usize> = source_indices.to_vec();
+    if let MergeDestMode::Existing(di) = *dest_mode {
+        if di >= song.tracks.len() {
+            return Err("Selected destination track no longer exists.".to_string());
+        }
+        if !participating.contains(&di) {
+            participating.push(di);
+        }
+    }
+    participating.sort_unstable();
+    participating.dedup();
+
+    if participating.is_empty() {
+        return Err("Select at least one source track to merge.".to_string());
+    }
+    for &ti in &participating {
+        if ti >= song.tracks.len() {
+            return Err(format!("Track {} does not exist.", ti + 1));
+        }
+    }
+
+    let first_is_drum = song.tracks[participating[0]].is_drum;
+    if participating.iter().any(|&ti| song.tracks[ti].is_drum != first_is_drum) {
+        return Err(
+            "Cannot merge drum tracks (Channel 10 percussion) together with pitched instrument tracks."
+                .to_string(),
+        );
+    }
+    if let (MergeDestMode::NewCustom, Some(cd)) = (dest_mode, custom_dest) {
+        if cd.is_drum != first_is_drum {
+            return Err(
+                "Destination track type (Drum vs. Pitched) must match the selected source tracks."
+                    .to_string(),
+            );
+        }
+    }
+
+    // 1. Extract per-track rational positions and non-normal ATR spans
+    #[derive(Clone, Debug)]
+    struct AtrSpan {
+        track_idx: usize,
+        start: Rat,
+        end: Rat,
+        ratio: AtrRatio,
+        slot_count: usize,
+    }
+
+    let mut track_pos: HashMap<usize, Vec<(Rat, usize)>> = HashMap::new();
+    let mut all_atr_spans: Vec<AtrSpan> = Vec::new();
+    let mut max_plain = song.plain_space_count.max(1);
+
+    for &ti in &participating {
+        let tr = &song.tracks[ti];
+        let mut t = Rat::int(0);
+        let mut positions = Vec::with_capacity(tr.spaces.len());
+        let mut i = 0usize;
+        while i < tr.spaces.len() {
+            let atr = tr.spaces[i].atr.filter(|a| !a.is_normal());
+            if let Some(ratio) = atr {
+                let run_start = t;
+                let mut count = 0usize;
+                let step = Rat::from_atr(Some(ratio));
+                while i < tr.spaces.len()
+                    && tr.spaces[i].atr.filter(|a| !a.is_normal()) == Some(ratio)
+                {
+                    positions.push((t, i));
+                    t = t.add(step);
+                    count += 1;
+                    i += 1;
+                }
+                all_atr_spans.push(AtrSpan {
+                    track_idx: ti,
+                    start: run_start,
+                    end: t,
+                    ratio,
+                    slot_count: count,
+                });
+            } else {
+                positions.push((t, i));
+                t = t.add(Rat::int(1));
+                i += 1;
+            }
+        }
+        let end_plain = (t.num + t.den - 1) / t.den;
+        max_plain = max_plain.max(end_plain.max(1) as usize);
+        track_pos.insert(ti, positions);
+    }
+
+    // 2. Detect conflicting overlapping non-normal ATR spans
+    let mut unique_atr_spans: Vec<AtrSpan> = Vec::new();
+    let mut conflicts: Vec<String> = Vec::new();
+
+    all_atr_spans.sort_by_key(|s| (s.start, s.end, s.track_idx));
+    for span in &all_atr_spans {
+        let mut matched_existing = false;
+        let mut conflicted = false;
+        for u in &unique_atr_spans {
+            let overlaps = span.start < u.end && u.start < span.end;
+            if overlaps {
+                if span.start == u.start
+                    && span.end == u.end
+                    && span.ratio == u.ratio
+                    && span.slot_count == u.slot_count
+                {
+                    matched_existing = true;
+                    break;
+                } else {
+                    let bar = song.bar_number_for_plain(span.start.floor_usize().max(u.start.floor_usize()));
+                    let msg = format!(
+                        "Bar {bar}: Track {} ({}:{}) conflicts with Track {} ({}:{})",
+                        u.track_idx + 1,
+                        u.ratio.num,
+                        u.ratio.den,
+                        span.track_idx + 1,
+                        span.ratio.num,
+                        span.ratio.den
+                    );
+                    if !conflicts.contains(&msg) {
+                        conflicts.push(msg);
+                    }
+                    conflicted = true;
+                    break;
+                }
+            }
+        }
+        if !matched_existing && !conflicted {
+            unique_atr_spans.push(span.clone());
+        }
+    }
+
+    if !conflicts.is_empty() {
+        conflicts.truncate(8);
+        return Err(format!(
+            "Alternate-Time Region (ATR) conflicts were found between the tracks being merged. Please resolve these conflicts first and try again:\n\n{}",
+            conflicts.join("\n")
+        ));
+    }
+
+    unique_atr_spans.sort_by_key(|s| s.start);
+
+    // 3. Build unified timeline slots preserving compatible non-normal ATR regions
+    let mut timeline_slots: Vec<(Rat, Option<AtrRatio>)> = Vec::with_capacity(max_plain + 32);
+    let mut slot_by_rat: HashMap<Rat, usize> = HashMap::new();
+    let mut cursor = Rat::int(0);
+    let end_limit = Rat::int(max_plain as i64);
+    let mut span_idx = 0usize;
+
+    while cursor < end_limit {
+        while span_idx < unique_atr_spans.len() && unique_atr_spans[span_idx].end <= cursor {
+            span_idx += 1;
+        }
+        if span_idx < unique_atr_spans.len() && unique_atr_spans[span_idx].start == cursor {
+            let sp = &unique_atr_spans[span_idx];
+            let step = Rat::from_atr(Some(sp.ratio));
+            let mut t = sp.start;
+            for _ in 0..sp.slot_count {
+                let idx = timeline_slots.len();
+                slot_by_rat.insert(t, idx);
+                timeline_slots.push((t, Some(sp.ratio)));
+                t = t.add(step);
+            }
+            cursor = t;
+            span_idx += 1;
+        } else {
+            let idx = timeline_slots.len();
+            slot_by_rat.insert(cursor, idx);
+            timeline_slots.push((cursor, None));
+            cursor = cursor.add(Rat::int(1));
+        }
+    }
+
+    let slot_count = timeline_slots.len();
+    let mut col_notes: Vec<Vec<(i32, u8)>> = vec![Vec::new(); slot_count];
+    let mut col_specials: Vec<Vec<(usize, u8, u8)>> = vec![Vec::new(); slot_count];
+    let mut col_top_text: Vec<Option<u8>> = vec![None; slot_count];
+    let mut col_bot_text: Vec<Option<u8>> = vec![None; slot_count];
+    let mut merged_fx: BTreeMap<usize, Vec<TrackEffectChange>> = BTreeMap::new();
+    let mut merged_ext_cc7: BTreeMap<usize, u8> = BTreeMap::new();
+    let mut merged_ext_cc11: BTreeMap<usize, u8> = BTreeMap::new();
+    let mut merged_ext_titles: BTreeMap<usize, String> = BTreeMap::new();
+    let mut merged_ext_colors: BTreeMap<usize, String> = BTreeMap::new();
+    let mut off_grid_conflicts: Vec<String> = Vec::new();
+    let mut fx_merged_count = 0usize;
+
+    let mut min_pitch: Option<i32> = None;
+    let mut max_pitch: Option<i32> = None;
+
+    for &ti in &participating {
+        let tr = &song.tracks[ti];
+        let str_lim = (tr.string_count as usize).clamp(1, MAX_TBT_STRINGS);
+        let positions = &track_pos[&ti];
+        let include_fx_for_track = merge_fx
+            || matches!(dest_mode, MergeDestMode::Existing(di) if *di == ti);
+
+        for &(rat_t, src_sp_idx) in positions {
+            let sp = &tr.spaces[src_sp_idx];
+            let has_notes_or_text = sp.notes[..str_lim].iter().any(|&n| n != 0)
+                || sp.top_text.is_some()
+                || sp.bottom_text.is_some();
+            let has_fx = include_fx_for_track
+                && tr.track_effects.get(&src_sp_idx).is_some_and(|v| !v.is_empty());
+
+            let Some(&dst_slot) = slot_by_rat.get(&rat_t) else {
+                if has_notes_or_text || has_fx {
+                    let bar = song.bar_number_for_plain(rat_t.floor_usize());
+                    let msg = format!(
+                        "Bar {bar}: Track {} has notes or effects falling between Alternate-Time Region slots",
+                        ti + 1
+                    );
+                    if !off_grid_conflicts.contains(&msg) {
+                        off_grid_conflicts.push(msg);
+                    }
+                }
+                continue;
+            };
+
+            if col_top_text[dst_slot].is_none() && sp.top_text.is_some() {
+                col_top_text[dst_slot] = sp.top_text;
+            }
+            if col_bot_text[dst_slot].is_none() && sp.bottom_text.is_some() {
+                col_bot_text[dst_slot] = sp.bottom_text;
+            }
+
+            for ls in 0..str_lim {
+                let n = sp.notes[ls];
+                let eff = sp.effects[ls];
+                if n >= 0x80 {
+                    let pitch = if tr.is_drum {
+                        i32::from(n - 0x80)
+                    } else {
+                        i32::from(OPEN_STRING_TO_MIDI_NOTE.get(ls).copied().unwrap_or(0))
+                            + i32::from(tr.tuning[ls])
+                            + i32::from(tr.transpose_half_steps)
+                            + i32::from(n - 0x80)
+                    };
+                    if let Some(existing) = col_notes[dst_slot].iter_mut().find(|(p, _)| *p == pitch) {
+                        if existing.1 == 0 && eff != 0 {
+                            existing.1 = eff;
+                        }
+                    } else {
+                        col_notes[dst_slot].push((pitch, eff));
+                        min_pitch = Some(min_pitch.map_or(pitch, |m| m.min(pitch)));
+                        max_pitch = Some(max_pitch.map_or(pitch, |m| m.max(pitch)));
+                    }
+                } else if n == MUTED_STRING || n == STOPPED_STRING {
+                    col_specials[dst_slot].push((ls, n, eff));
+                }
+            }
+
+            if include_fx_for_track {
+                if let Some(fxs) = tr.track_effects.get(&src_sp_idx) {
+                    let entry = merged_fx.entry(dst_slot).or_default();
+                    for &fx in fxs {
+                        if fx.id == track_fx::STROKE_UP {
+                            entry.retain(|e| e.id != track_fx::STROKE_DOWN);
+                        } else if fx.id == track_fx::STROKE_DOWN {
+                            entry.retain(|e| e.id != track_fx::STROKE_UP);
+                        }
+                        if let Some(pos) = entry.iter().position(|e| e.id == fx.id) {
+                            entry[pos] = fx;
+                        } else {
+                            entry.push(fx);
+                            fx_merged_count += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        if include_fx_for_track {
+            for (&k, &v) in &tr.ext_cc7 {
+                merged_ext_cc7.insert(k, v);
+            }
+            for (&k, &v) in &tr.ext_cc11 {
+                merged_ext_cc11.insert(k, v);
+            }
+            for (&k, v) in &tr.ext_titles {
+                merged_ext_titles.insert(k, v.clone());
+            }
+            for (&k, v) in &tr.ext_colors {
+                merged_ext_colors.insert(k, v.clone());
+            }
+        }
+    }
+
+    if !off_grid_conflicts.is_empty() {
+        off_grid_conflicts.truncate(8);
+        return Err(format!(
+            "Some events fall strictly between Alternate-Time Region slots on another merged track. Please align or resolve these ATR conflicts first:\n\n{}",
+            off_grid_conflicts.join("\n")
+        ));
+    }
+
+    // 4. Construct destination track
+    let first_src = &song.tracks[participating[0]];
+    let mut dst_track = match dest_mode {
+        MergeDestMode::Existing(di) => {
+            let mut t = song.tracks[*di].clone();
+            t.track_effects = merged_fx;
+            t.ext_cc7 = merged_ext_cc7;
+            t.ext_cc11 = merged_ext_cc11;
+            t.ext_titles = merged_ext_titles;
+            t.ext_colors = merged_ext_colors;
+            t
+        }
+        MergeDestMode::NewCustom => {
+            let mut t = custom_dest
+                .cloned()
+                .ok_or_else(|| "Custom destination track settings are missing.".to_string())?;
+            t.track_effects = merged_fx;
+            t.ext_cc7 = merged_ext_cc7;
+            t.ext_cc11 = merged_ext_cc11;
+            t.ext_titles = merged_ext_titles;
+            t.ext_colors = merged_ext_colors;
+            t
+        }
+        MergeDestMode::Auto => {
+            let mut t = if first_is_drum {
+                let mut dr = Track::new(InstrumentKind::Drums6, slot_count, 0);
+                dr.string_count = if settings.freeform_8strings { 8 } else { 7 };
+                dr.highest_note = 99;
+                dr.display_midi_notes = true;
+                dr.midi_channel_cfg = 9;
+                dr.clean_program = first_src.clean_program;
+                dr.muted_program = first_src.muted_program;
+                dr.volume = first_src.volume;
+                dr.pan = first_src.pan;
+                dr.reverb = first_src.reverb;
+                dr.chorus = first_src.chorus;
+                dr
+            } else {
+                let mut pt = Track::new(first_src.instrument_kind, slot_count, 0);
+                pt.clean_program = first_src.clean_program;
+                pt.muted_program = first_src.muted_program;
+                pt.dont_let_ring = first_src.dont_let_ring;
+                pt.volume = first_src.volume;
+                pt.pan = first_src.pan;
+                pt.reverb = first_src.reverb;
+                pt.chorus = first_src.chorus;
+                pt.modulation = first_src.modulation;
+                pt.midi_bank = first_src.midi_bank;
+                pt.midi_channel_cfg = first_src.midi_channel_cfg;
+                let mn = min_pitch.unwrap_or(40).clamp(0, 127) as u8;
+                let mx = max_pitch.unwrap_or(76).clamp(i32::from(mn), 127) as u8;
+                let is_plucked = is_fretted_program(pt.clean_program);
+                configure_free_form_track(
+                    &mut pt,
+                    mn,
+                    mx,
+                    is_plucked,
+                    settings.freeform_8strings,
+                    false,
+                );
+                pt
+            };
+            t.track_effects = merged_fx;
+            t.ext_cc7 = merged_ext_cc7;
+            t.ext_cc11 = merged_ext_cc11;
+            t.ext_titles = merged_ext_titles;
+            t.ext_colors = merged_ext_colors;
+            t
+        }
+    };
+
+    let dst_str_count = (dst_track.string_count as usize).clamp(1, MAX_TBT_STRINGS);
+    let strict_max = i32::from(dst_track.highest_note).clamp(1, 99);
+    let dst_tuning = tuning_strings_for_track(&dst_track);
+
+    let mut out_spaces = Vec::with_capacity(slot_count);
+    let mut notes_mapped = 0usize;
+    let mut dropped_count = 0usize;
+    let mut out_of_bounds_count = 0usize;
+    let mut has_any_top = col_top_text.iter().any(|c| c.is_some());
+    let mut has_any_bot = col_bot_text.iter().any(|c| c.is_some());
+
+    if dst_track.is_drum {
+        for (slot_idx, &(_, atr)) in timeline_slots.iter().enumerate() {
+            let mut sp = TrackSpace::default();
+            sp.atr = atr;
+            sp.top_text = col_top_text[slot_idx];
+            sp.bottom_text = col_bot_text[slot_idx];
+
+            let mut items = col_notes[slot_idx].clone();
+            items.sort_by_key(|&(p, _)| p);
+            if items.len() > dst_str_count {
+                dropped_count += items.len() - dst_str_count;
+            }
+            for &(pitch, eff) in items.iter().take(dst_str_count) {
+                let mut placed = false;
+                for s in 0..dst_str_count {
+                    if sp.notes[s] == 0 {
+                        let fret = pitch - dst_tuning[s].open_note;
+                        if (0..=99).contains(&fret) {
+                            if fret > strict_max {
+                                out_of_bounds_count += 1;
+                            }
+                            sp.notes[s] = 0x80 | (fret as u8);
+                            sp.effects[s] = eff;
+                            notes_mapped += 1;
+                            placed = true;
+                            break;
+                        }
+                    }
+                }
+                if !placed {
+                    dropped_count += 1;
+                }
+            }
+            out_spaces.push(sp);
+        }
+    } else {
+        let pitch_vecs: Vec<Vec<i32>> = col_notes
+            .iter()
+            .map(|col| {
+                let mut v: Vec<i32> = col.iter().map(|&(p, _)| p).collect();
+                v.sort_unstable();
+                v.dedup();
+                v
+            })
+            .collect();
+        let non_empty_indices: Vec<usize> = pitch_vecs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| if v.is_empty() { None } else { Some(i) })
+            .collect();
+        let non_empty_slices: Vec<&[i32]> = non_empty_indices
+            .iter()
+            .map(|&i| pitch_vecs[i].as_slice())
+            .collect();
+        let placements =
+            arrange_playable_sequence_flexible(&non_empty_slices, &dst_tuning, strict_max, 99, 0);
+        let mut col_placement: HashMap<usize, &ShapeCandidate> = HashMap::new();
+        for (pi, &col_i) in non_empty_indices.iter().enumerate() {
+            col_placement.insert(col_i, &placements[pi]);
+        }
+
+        for (slot_idx, &(_, atr)) in timeline_slots.iter().enumerate() {
+            let mut sp = TrackSpace::default();
+            sp.atr = atr;
+            sp.top_text = col_top_text[slot_idx];
+            sp.bottom_text = col_bot_text[slot_idx];
+
+            let src_items = &col_notes[slot_idx];
+            let distinct_count = pitch_vecs[slot_idx].len();
+            if let Some(cand) = col_placement.get(&slot_idx) {
+                let dropped = distinct_count.saturating_sub(cand.assigned);
+                dropped_count += dropped;
+                let mut used_src = vec![false; src_items.len()];
+                for (&dst_ls, &fret) in &cand.chosen {
+                    if dst_ls < dst_str_count && (0..=99).contains(&fret) {
+                        if fret > strict_max {
+                            out_of_bounds_count += 1;
+                        }
+                        sp.notes[dst_ls] = 0x80 | (fret as u8);
+                        notes_mapped += 1;
+                        let sounding = dst_tuning[dst_ls].open_note + fret;
+                        if let Some(si) = src_items
+                            .iter()
+                            .enumerate()
+                            .find(|(idx, &(p, _))| !used_src[*idx] && p == sounding)
+                            .map(|(idx, _)| idx)
+                        {
+                            used_src[si] = true;
+                            sp.effects[dst_ls] = src_items[si].1;
+                        }
+                    }
+                }
+            }
+
+            for &(_, code, eff) in &col_specials[slot_idx] {
+                if let Some(free) = (0..dst_str_count).find(|&s| sp.notes[s] == 0) {
+                    sp.notes[free] = code;
+                    sp.effects[free] = eff;
+                }
+            }
+
+            out_spaces.push(sp);
+        }
+    }
+
+    has_any_top |= dst_track.show_top_line_text;
+    has_any_bot |= dst_track.show_bottom_line_text;
+    dst_track.show_top_line_text = has_any_top;
+    dst_track.show_bottom_line_text = has_any_bot;
+    dst_track.spaces = out_spaces;
+
+    Ok(MergeTracksResult {
+        merged_track: dst_track,
+        notes_mapped,
+        dropped_count,
+        out_of_bounds_count,
+        fx_merged_count,
+        atr_regions_preserved: unique_atr_spans.len(),
+    })
 }

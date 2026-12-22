@@ -595,6 +595,28 @@ impl EditorState {
         false
     }
 
+    /// TabIt-style Backspace: only deletes the preceding character when the cursor
+    /// is on a visible top or bottom text row; does nothing on string rows.
+    pub fn backspace_text_row(&mut self) {
+        let Some(tr) = self.song.tracks.get(self.cursor.track_idx) else { return };
+        if self.cursor.visual_string == -1 && tr.show_top_line_text && !tr.ui_hide_text {
+            if self.cursor.space_idx > 0 {
+                self.move_cursor_spaces(-1, false);
+            }
+            self.push_undo();
+            self.song.tracks[self.cursor.track_idx].spaces[self.cursor.space_idx].top_text = None;
+        } else if self.cursor.visual_string == tr.string_count as isize
+            && tr.show_bottom_line_text
+            && !tr.ui_hide_text
+        {
+            if self.cursor.space_idx > 0 {
+                self.move_cursor_spaces(-1, false);
+            }
+            self.push_undo();
+            self.song.tracks[self.cursor.track_idx].spaces[self.cursor.space_idx].bottom_text = None;
+        }
+    }
+
     pub fn clear_at_cursor_or_selection(&mut self, is_backspace: bool) {
         if let Some(sel) = self.selection {
             self.push_undo();
@@ -880,6 +902,95 @@ impl EditorState {
         sp.notes[dst_l] = new_note;
         sp.effects[dst_l] = src_eff;
         self.cursor.visual_string = target_v;
+        self.digit_session = None;
+        true
+    }
+
+    /// Adjusts fretted note numbers (or GM drum numbers) at the cursor or across the selection by `delta`.
+    /// Aborts without modifying if any affected note would fall outside `0..=track.highest_note`.
+    pub fn adjust_notes_semitones(&mut self, delta: i16) -> bool {
+        if delta == 0 {
+            return false;
+        }
+        let mut targets: Vec<(usize, usize, usize)> = Vec::new();
+        let mut out_of_range = 0usize;
+
+        if let Some(sel) = self.selection {
+            let track_indices: Vec<usize> = if self.select_all_tracks {
+                (0..self.song.tracks.len()).collect()
+            } else {
+                vec![sel.track_idx]
+            };
+            let anchor_tr = &self.song.tracks[sel.track_idx];
+            let plain_start = anchor_tr.track_space_to_plain(sel.start_space);
+            let plain_end = anchor_tr.track_space_to_plain(sel.end_space);
+
+            for ti in track_indices {
+                let Some(tr) = self.song.tracks.get(ti) else { continue };
+                let (s0, s1) = if ti == sel.track_idx {
+                    (sel.start_space, sel.end_space)
+                } else {
+                    (
+                        tr.plain_to_track_space(plain_start),
+                        tr.plain_to_track_space(plain_end),
+                    )
+                };
+                let str_lim = (tr.string_count as usize).clamp(1, 8);
+                for sp_idx in s0..=s1.min(tr.spaces.len().saturating_sub(1)) {
+                    for ls in 0..str_lim {
+                        let n = tr.spaces[sp_idx].notes[ls];
+                        if n >= 0x80 {
+                            let new_fret = i16::from(n - 0x80) + delta;
+                            if new_fret < 0 || new_fret > i16::from(tr.highest_note) {
+                                out_of_range += 1;
+                            } else {
+                                targets.push((ti, sp_idx, ls));
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            let Some(tr) = self.song.tracks.get(self.cursor.track_idx) else { return false };
+            if self.cursor.visual_string < 0 || self.cursor.visual_string >= tr.string_count as isize {
+                return false;
+            }
+            let sp_idx = self.cursor.space_idx;
+            if sp_idx >= tr.spaces.len() {
+                return false;
+            }
+            let ls = Self::visual_to_logical(tr, self.cursor.visual_string);
+            let n = tr.spaces[sp_idx].notes[ls];
+            if n < 0x80 {
+                return false;
+            }
+            let new_fret = i16::from(n - 0x80) + delta;
+            if new_fret < 0 || new_fret > i16::from(tr.highest_note) {
+                self.status_notice = Some(format!(
+                    "Cannot adjust note by {delta:+}: fret {new_fret} is out of 0..={}.",
+                    tr.highest_note
+                ));
+                return false;
+            }
+            targets.push((self.cursor.track_idx, sp_idx, ls));
+        }
+
+        if out_of_range > 0 {
+            self.status_notice = Some(format!(
+                "Cannot adjust selection by {delta:+}: {out_of_range} note(s) would fall outside allowed fret range."
+            ));
+            return false;
+        }
+        if targets.is_empty() {
+            return false;
+        }
+
+        self.push_undo();
+        for (ti, sp_idx, ls) in targets {
+            let note = &mut self.song.tracks[ti].spaces[sp_idx].notes[ls];
+            let new_fret = (i16::from(*note - 0x80) + delta).clamp(0, 127) as u8;
+            *note = 0x80 | new_fret;
+        }
         self.digit_session = None;
         true
     }
@@ -2352,6 +2463,108 @@ impl EditorState {
         self.selection = None;
         self.selection_anchor = None;
         self.clamp_cursor();
+    }
+
+    pub fn apply_merge_tracks(
+        &mut self,
+        source_indices: &[usize],
+        dest_mode: &crate::midi2tab::MergeDestMode,
+        custom_dest: Option<&Track>,
+        source_action: crate::midi2tab::MergeSourceAction,
+        merge_fx: bool,
+        settings: &crate::midi2tab::MidiImportSettings,
+    ) -> Result<(usize, usize, usize, usize, usize, bool), String> {
+        use crate::midi2tab::{merge_song_tracks, MergeDestMode, MergeSourceAction, MAX_RABIT_TRACKS};
+
+        let result = merge_song_tracks(
+            &self.song,
+            source_indices,
+            dest_mode,
+            custom_dest,
+            merge_fx,
+            settings,
+        )?;
+
+        let adds_new_track = !matches!(dest_mode, MergeDestMode::Existing(_));
+        let will_remove_sources =
+            source_action == MergeSourceAction::RemoveIfSuccessful && result.dropped_count == 0;
+
+        let mut remove_indices: Vec<usize> = if will_remove_sources {
+            source_indices
+                .iter()
+                .copied()
+                .filter(|&i| {
+                    i < self.song.tracks.len()
+                        && !matches!(dest_mode, MergeDestMode::Existing(di) if *di == i)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        remove_indices.sort_unstable();
+        remove_indices.dedup();
+
+        // Guard 16-track limit BEFORE modifying song
+        let net_tracks = self.song.tracks.len()
+            + usize::from(adds_new_track)
+            - remove_indices.len();
+        if adds_new_track && self.song.tracks.len() >= MAX_RABIT_TRACKS && net_tracks > MAX_RABIT_TRACKS {
+            return Err(format!(
+                "Cannot create a new destination track because the song already has {MAX_RABIT_TRACKS} tracks (the maximum)."
+            ));
+        }
+
+        // Guard against removing all tracks
+        if self.song.tracks.len() + usize::from(adds_new_track) <= remove_indices.len() {
+            if let Some(last) = remove_indices.pop() {
+                let _ = last;
+            }
+        }
+
+        self.push_undo();
+
+        let mut merged = result.merged_track;
+        let dest_idx = match *dest_mode {
+            MergeDestMode::Existing(di) => {
+                merged.uid = self.song.tracks[di].uid;
+                self.song.tracks[di] = merged;
+                di
+            }
+            MergeDestMode::Auto | MergeDestMode::NewCustom => {
+                merged.uid = self.next_uid;
+                self.next_uid += 1;
+                let idx = self.song.tracks.len();
+                self.song.tracks.push(merged);
+                idx
+            }
+        };
+
+        // Remove source tracks in reverse order and track where destination lands
+        let mut final_dest_idx = dest_idx;
+        let mut removed_count = 0usize;
+        for &ri in remove_indices.iter().rev() {
+            if ri < self.song.tracks.len() && self.song.tracks.len() > 1 {
+                self.song.tracks.remove(ri);
+                removed_count += 1;
+                if ri < final_dest_idx {
+                    final_dest_idx = final_dest_idx.saturating_sub(1);
+                }
+            }
+        }
+
+        self.selection = None;
+        self.selection_anchor = None;
+        self.cursor.track_idx = final_dest_idx.min(self.song.tracks.len().saturating_sub(1));
+        self.clamp_cursor();
+
+        Ok((
+            final_dest_idx,
+            result.notes_mapped,
+            result.dropped_count,
+            result.out_of_bounds_count,
+            removed_count,
+            result.atr_regions_preserved > 0,
+        ))
     }
 
     pub fn move_track(&mut self, idx: usize, dir: isize) {

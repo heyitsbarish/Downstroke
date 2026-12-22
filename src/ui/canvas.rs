@@ -1947,7 +1947,7 @@ pub fn render_tab_canvas(
                                     }
                                 }
                                 ui.separator();
-                                ui.weak("Rabit Extended");
+                                ui.weak(if cfg!(target_os = "macos") { "Extended" } else { "Rabit Extended" });
                                 let ext_fx_choices: &[(&str, &[u16])] = &[
                                     ("Track Volume (CC7)", &[track_fx::EXT_CC7]),
                                     ("Expression (CC11)", &[track_fx::EXT_CC11]),
@@ -1979,6 +1979,52 @@ pub fn render_tab_canvas(
                                 }
                                 if ui.button("Spaces & Notes (Space)").clicked() {
                                     editor.clear_at_cursor_or_selection(false);
+                                    ui.close_menu();
+                                }
+                            });
+                            ui.separator();
+                        }
+                        let show_modify_notes = editor.selection.is_some()
+                            || editor.song.tracks.get(ctx_ti).is_some_and(|tr| {
+                                let vs = editor.cursor.visual_string;
+                                vs >= 0
+                                    && vs < tr.string_count as isize
+                                    && tr.spaces.get(editor.cursor.space_idx).is_some_and(|sp| {
+                                        sp.notes[crate::editor::EditorState::visual_to_logical(tr, vs)] >= 0x80
+                                    })
+                            });
+                        if show_modify_notes {
+                            // macOS writes shortcuts with symbols.
+                            let mac = cfg!(target_os = "macos");
+                            let (up, down) = if mac { ("↑", "↓") } else { ("Up", "Down") };
+                            let mod_lbl = if mac { "⌘" } else { "Ctrl+" };
+                            let alt_lbl = if mac { "⌥" } else { "Alt+" };
+                            let both_lbl = if mac { "⌥⌘" } else { "Ctrl+Alt+" };
+                            ui.menu_button("Modify Notes...", |ui| {
+                                if ui.button(format!("Move Note Up ({mod_lbl}{up})")).clicked() {
+                                    editor.move_note_vertical(-1);
+                                    ui.close_menu();
+                                }
+                                if ui.button(format!("Move Note Down ({mod_lbl}{down})")).clicked() {
+                                    editor.move_note_vertical(1);
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                                if ui.button(format!("Increment Note ({alt_lbl}{up})")).clicked() {
+                                    editor.adjust_notes_semitones(1);
+                                    ui.close_menu();
+                                }
+                                if ui.button(format!("Decrement Note ({alt_lbl}{down})")).clicked() {
+                                    editor.adjust_notes_semitones(-1);
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                                if ui.button(format!("Transpose Note Up ({both_lbl}{up})")).clicked() {
+                                    editor.adjust_notes_semitones(12);
+                                    ui.close_menu();
+                                }
+                                if ui.button(format!("Transpose Note Down ({both_lbl}{down})")).clicked() {
+                                    editor.adjust_notes_semitones(-12);
                                     ui.close_menu();
                                 }
                             });
@@ -2057,7 +2103,10 @@ pub fn render_tab_canvas(
         // 6. Grid Mouse Interaction (Click, Shift+Click, Drag Selection — double-click removed)
         if !clicked_header_btn {
             if response.drag_started_by(egui::PointerButton::Primary) {
-                if let Some(pos) = response.interact_pointer_pos() {
+                let start_pos = ui
+                    .input(|i| i.pointer.press_origin())
+                    .or_else(|| response.interact_pointer_pos());
+                if let Some(pos) = start_pos {
                     if pos.y > ruler_rect.bottom() {
                         if let Some((ti, sp, vs)) = hit_test_grid(
                             pos,
@@ -2071,6 +2120,18 @@ pub fn render_tab_canvas(
                         ) {
                             if vs >= -1 {
                                 editor.begin_drag_selection(ti, sp, vs);
+                                if let Some(cur_pos) = response.interact_pointer_pos() {
+                                    if let Some((cur_sp, cross_track)) = hit_test_drag(
+                                        cur_pos,
+                                        ti,
+                                        &layouts,
+                                        origin,
+                                        grid_origin_x,
+                                        gutter_rect.right(),
+                                    ) {
+                                        editor.update_drag_selection(cur_sp, cross_track);
+                                    }
+                                }
                             }
                         }
                     }

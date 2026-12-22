@@ -648,7 +648,7 @@
         <li><strong>Numeric Entry (<kbd>0</kbd>–<kbd>9</kbd>):</strong> Type any digit on a staff line to place a fret. Typing a second digit on the same cell automatically combines into a two-digit number up to the track's <strong>Highest Fret</strong> (<code>24</code> by default for guitars, or up to <code>87</code> for GM drum keys on percussion tracks).</li>
         <li><strong>Muted &amp; Stopped Notes:</strong> Press <kbd>x</kbd> to place a percussive muted string (<code>x</code>), or <kbd>*</kbd> to cut ringing notes cleanly without playing a note.</li>
         <li><strong>Text Rows:</strong> Arrow up above the top string (or click the top text lane) to type chord names and section labels; arrow below the bottom string to add lyrics or performance notes.</li>
-        <li><strong>Clearing Notes:</strong> Press <kbd>Backspace</kbd> to clear the current note/effect, or press <kbd>Spacebar</kbd> to clear the note, text, track effects, or cleanly aligned ATR slice at the cursor/selection.</li>
+        <li><strong>Clearing Notes:</strong> Press <kbd>&#9003;</kbd> (the main delete key) to clear the current note/effect, or the previous character on a text row, or press <kbd>Spacebar</kbd> to clear the note, text, track effects, or cleanly aligned ATR slice at the cursor/selection.</li>
       </ul>
 
       <h3 id="selections-shifting">Selections, Shifting &amp; Bar Operations</h3>
@@ -660,6 +660,7 @@
         <li><strong>Shifting Bar Lines:</strong> Press <kbd>&#8679;</kbd>+<kbd>Insert</kbd> / <kbd>&#8679;</kbd>+<kbd>Delete</kbd> (or <kbd>&#8997;</kbd>+<kbd>&rarr;</kbd> / <kbd>&#8997;</kbd>+<kbd>&larr;</kbd>) to move bar boundaries without moving notes.</li>
         <li><strong>Shifting Notes and Bar Lines Together:</strong> Press <kbd>&#8997;</kbd>+<kbd>&#8984;</kbd>+<kbd>&rarr;</kbd> / <kbd>&#8997;</kbd>+<kbd>&#8984;</kbd>+<kbd>&larr;</kbd> (or <kbd>&#8963;</kbd>+<kbd>&#8679;</kbd>+<kbd>Ins</kbd> / <kbd>Del</kbd>) to move everything after the cursor on all tracks.</li>
         <li><strong>Pitch-Preserving String Move:</strong> Press <kbd>&#8984;</kbd>+<kbd>&uarr;</kbd> or <kbd>&#8984;</kbd>+<kbd>&darr;</kbd> to move a fretted note onto the adjacent string while automatically recalculating the fret number so the sounding MIDI pitch stays identical.</li>
+        <li><strong>Raise or Lower Notes:</strong> Press <kbd>&#8997;</kbd>+<kbd>&uarr;</kbd> / <kbd>&#8997;</kbd>+<kbd>&darr;</kbd> to change the note at the cursor, or every note in the selection, by one fret. Add <kbd>&#8984;</kbd> to change by a whole octave. If any note would leave the track's fret range, nothing changes. These are also in <strong>Edit &rarr; Modify Notes</strong> and the right-click menu.</li>
         <li><strong>Bar Duplication:</strong> Press <kbd>&#8984;</kbd>+<kbd>D</kbd> to insert a duplicate of the current bar right after it, or <kbd>&#8984;</kbd>+<kbd>&#8679;</kbd>+<kbd>D</kbd> to overwrite the next bar with a copy of the current bar.</li>
       </ul>
 
@@ -743,7 +744,7 @@
         <li><strong>MIDI Controllers (<kbd>&#8963;</kbd>+<kbd>Q</kbd>):</strong> Adjust <strong>Pitch Bend</strong> (<code>-2400</code> to <code>+2400</code> cents), <strong>Modulation</strong>, <strong>Pan</strong>, <strong>Reverb</strong>, and <strong>Chorus</strong> (<code>0</code>–<code>127</code>).</li>
       </ul>
       <p>Press <kbd>&#8984;</kbd>+<kbd>&#9003;</kbd> at any time to clear all Track Effects at the cursor or across your selection.</p>
-      <p>With the window open, press a letter to jump to a setting: <kbd>T</kbd> Tempo, <kbd>I</kbd> Instrument, <kbd>V</kbd> Volume, <kbd>P</kbd> Pan, <kbd>B</kbd> Pitch Bend, <kbd>R</kbd> Reverb, <kbd>M</kbd> Modulation, <kbd>C</kbd> Chorus, <kbd>L</kbd> Track Volume or <kbd>E</kbd> Expression. The <strong>Create &rarr; Track Effect</strong> menu opens the same window on the setting you choose.</p>
+      <p>With the window open, press a letter to jump to a setting: <kbd>T</kbd> Tempo, <kbd>I</kbd> Instrument, <kbd>V</kbd> Volume, <kbd>P</kbd> Pan, <kbd>B</kbd> Pitch Bend, <kbd>R</kbd> Reverb, <kbd>M</kbd> Modulation, <kbd>C</kbd> Chorus, <kbd>L</kbd> Track Volume, <kbd>E</kbd> Expression, <kbd>N</kbd> Track Title or <kbd>K</kbd> Track Color. The <strong>Create &rarr; Track Effect</strong> menu opens the same window on the setting you choose.</p>
 
       <figure class="screenshot" data-img="screenshots/track-effects.png">
         <img src="screenshots/track-effects.png" width="742" alt="Unified single-window Track Effects dialog with Tempo, Instrument, Volume, Stroke Up/Down, and MIDI controller sliders" />
@@ -814,6 +815,16 @@
         </div>
       </div>
 
+      <h3 id="merge-tracks">Merge Tracks</h3>
+      <p>
+        Choose <strong>Track &rarr; Merge Tracks...</strong> to combine two or more tracks into one, such as the left and right hands of a piano part. Tick the source tracks, then pick a destination: a new track set up for you, a new track with your own strings and tuning, or a track already in the song, which keeps its notes. Notes are placed on playable strings and frets the same way as in MIDI import.
+      </p>
+      <ul>
+        <li>Tick <strong>Also merge Track Effects</strong> to bring effects along. Otherwise only the notes are merged.</li>
+        <li>By default the source tracks are removed if every note fits. If any had to be dropped, you're told how many and the source tracks are kept.</li>
+        <li>Drum tracks can only be merged with other drum tracks.</li>
+      </ul>
+
       <figure class="screenshot" data-img="screenshots/track-properties.png">
         <img src="screenshots/track-properties.png" width="502" alt="Track Properties window showing emoji instrument dropdown and Channel 10 drum kit support" />
         <div class="placeholder-box">
@@ -830,7 +841,7 @@
 
       <h3>Playback Modes &amp; Cursor Behavior</h3>
       <ul>
-        <li><kbd>&#8617;</kbd> plays the current track, <kbd>&#8984;</kbd>+<kbd>&#8617;</kbd> plays all tracks and <kbd>&#8984;</kbd>+<kbd>.</kbd> stops. The number pad's Enter key works too, and so do <kbd>F5</kbd>/<kbd>F6</kbd>/<kbd>F8</kbd> (with <kbd>fn</kbd> on a laptop).</li>
+        <li><kbd>&#8617;</kbd> plays the current track, <kbd>&#8984;</kbd>+<kbd>&#8617;</kbd> plays all tracks. While anything is playing, <kbd>&#8617;</kbd> stops it, and so does <kbd>&#8984;</kbd>+<kbd>.</kbd>. The number pad's Enter key works too, and so do <kbd>F5</kbd>/<kbd>F6</kbd>/<kbd>F8</kbd> (with <kbd>fn</kbd> on a laptop).</li>
         <li><kbd>F5</kbd> plays only the currently active track from the cursor position; <kbd>F6</kbd> plays all non-muted (or soloed) tracks together; <kbd>F8</kbd> stops playback.</li>
         <li><strong>Click Guide Bar &amp; Vertical Scroll While Playing:</strong> While playing, click anywhere along the top bar-number Guide Bar to seek directly to that bar, and use the mouse wheel to scroll vertically across tracks while the playhead auto-follows horizontally. Inside the Guide Bar, the playhead segment dynamically scales to match each tick/barline mark's height for subtle beat rhythm feedback in peripheral vision, while drawing full height across track staves. When playback stops, mouse-wheel scrolling returns to your normal General Options setting.</li>
         <li>Toggle <strong>Rewind cursor when stopping playback</strong> if you want <kbd>F8</kbd> (or reaching the end of a song) to return to where you pressed Play rather than leaving the cursor at the stopped bar.</li>
@@ -923,7 +934,7 @@
           <tr><td><kbd>0</kbd> – <kbd>9</kbd></td><td>Entry</td><td>Enter fret number or GM drum key (two digits combine up to Track Highest Note)</td></tr>
           <tr><td><kbd>x</kbd> / <kbd>*</kbd></td><td>Entry</td><td>Enter Muted String (<code>x</code>) or Stop Ring (<code>*</code>)</td></tr>
           <tr><td><kbd>Space</kbd></td><td>Entry</td><td>Clear note, text, track effects, or cleanly aligned ATR slice at cursor/selection</td></tr>
-          <tr><td><kbd>Backspace</kbd></td><td>Entry</td><td>Clear note or string effect at cursor</td></tr>
+          <tr><td><kbd>Backspace</kbd></td><td>Entry</td><td>Clear note or string effect at cursor; deletes the previous character on text rows</td></tr>
           <tr><td><kbd>&larr;</kbd> <kbd>&rarr;</kbd> <kbd>&uarr;</kbd> <kbd>&darr;</kbd></td><td>Navigation</td><td>Move cursor left/right by space or up/down across strings and text rows</td></tr>
           <tr><td><kbd>PgUp</kbd> / <kbd>PgDn</kbd></td><td>Navigation</td><td>Jump backward/forward by one bar (hold <kbd>&#8679;</kbd> to extend selection). On a laptop these are <kbd>fn</kbd>+<kbd>&uarr;</kbd> / <kbd>&darr;</kbd></td></tr>
           <tr><td><kbd>Home</kbd> / <kbd>End</kbd></td><td>Navigation</td><td>Jump to start or end of active track</td></tr>
@@ -940,6 +951,8 @@
           <tr><td><kbd>&#8984;</kbd>+<kbd>&larr;</kbd> / <kbd>&rarr;</kbd></td><td>Structure</td><td>Shift notes left / right on current track (add <kbd>&#8679;</kbd> for All Tracks)</td></tr>
           <tr><td><kbd>&#8997;</kbd>+<kbd>&#8984;</kbd>+<kbd>&larr;</kbd> / <kbd>&rarr;</kbd></td><td>Structure</td><td>Shift both notes and bar lines left / right across All Tracks</td></tr>
           <tr><td><kbd>&#8984;</kbd>+<kbd>&uarr;</kbd> / <kbd>&darr;</kbd></td><td>Structure</td><td>Move fretted note vertically to adjacent string while keeping pitch</td></tr>
+          <tr><td><kbd>&#8997;</kbd>+<kbd>&uarr;</kbd> / <kbd>&darr;</kbd></td><td>Structure</td><td>Raise / lower note or selection by one fret</td></tr>
+          <tr><td><kbd>&#8997;</kbd>+<kbd>&#8984;</kbd>+<kbd>&uarr;</kbd> / <kbd>&darr;</kbd></td><td>Structure</td><td>Raise / lower note or selection by one octave</td></tr>
           <tr><td><kbd>&#8984;</kbd>+<kbd>D</kbd></td><td>Structure</td><td>Duplicate current bar immediately after itself</td></tr>
           <tr><td><kbd>&#8984;</kbd>+<kbd>&#8679;</kbd>+<kbd>D</kbd></td><td>Structure</td><td>Copy current bar contents into next bar</td></tr>
           <tr><td><kbd>|</kbd></td><td>Bars &amp; Repeats</td><td>Toggle Bar Line at cursor</td></tr>
@@ -958,7 +971,7 @@
           <tr><td><kbd>&#8984;</kbd>+<kbd>A</kbd></td><td>Tracks</td><td>Open Track Properties for active track</td></tr>
           <tr><td>Right-Click Track Text / Collapse Icon</td><td>Tracks</td><td>Hide/Show All Track Text Lines, Collapse all other tracks, or Expand All Tracks</td></tr>
           <tr><td>Right-Click Tempo Display</td><td>Control Bar</td><td>Switch between the current tempo and the song's original starting tempo (left-click edits tempo)</td></tr>
-          <tr><td><kbd>&#8617;</kbd> / <kbd>&#8984;</kbd>+<kbd>&#8617;</kbd> / <kbd>&#8984;</kbd>+<kbd>.</kbd></td><td>Playback</td><td>Play Current Track / Play All Tracks / Stop Playback (or <kbd>F5</kbd> / <kbd>F6</kbd> / <kbd>F8</kbd>; click Guide Bar while playing to seek)</td></tr>
+          <tr><td><kbd>&#8617;</kbd> / <kbd>&#8984;</kbd>+<kbd>&#8617;</kbd> / <kbd>&#8984;</kbd>+<kbd>.</kbd></td><td>Playback</td><td>Play Current Track / Play All Tracks / Stop Playback (<kbd>&#8617;</kbd> also stops while playing; or <kbd>F5</kbd> / <kbd>F6</kbd> / <kbd>F8</kbd>; click Guide Bar while playing to seek)</td></tr>
           <tr><td><kbd>&#8984;</kbd>+<kbd>K</kbd> or <kbd>F11</kbd></td><td>Playback</td><td>Toggle Metronome</td></tr>
           <tr><td><kbd>F9</kbd></td><td>Playback</td><td>Toggle Rewind on Stop</td></tr>
           <tr><td><kbd>&#8984;</kbd>+<kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd></td><td>View</td><td>Zoom In (+5%) / Zoom Out (-5%) / Reset Zoom to 100% (or <kbd>&#8984;</kbd>+scroll or pinch)</td></tr>

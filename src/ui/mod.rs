@@ -119,6 +119,11 @@ pub struct RabitApp {
     allow_close: bool,
     #[allow(dead_code)]
     win_v_was_down: bool,
+    #[allow(dead_code)]
+    win_ins_was_down: bool,
+    #[allow(dead_code)]
+    win_del_was_down: bool,
+    pending_tab_cycle: i8,
     paste_event_suppress_until: Option<Instant>,
     _ipc_handle: Option<IpcPrimaryHandle>,
     ipc_rx: Option<mpsc::Receiver<IpcCommand>>,
@@ -171,6 +176,9 @@ impl RabitApp {
             was_playing: false,
             allow_close: false,
             win_v_was_down: false,
+            win_ins_was_down: false,
+            win_del_was_down: false,
+            pending_tab_cycle: 0,
             paste_event_suppress_until: None,
             options,
             midi,
@@ -1266,6 +1274,18 @@ impl RabitApp {
         }
     }
 
+    fn open_merge_tracks_dialog(&mut self) {
+        let count = self.current_editor().song.tracks.len();
+        self.dialog = ActiveDialog::MergeTracks(dialogs::MergeTracksState {
+            source_checked: vec![false; count],
+            merge_fx: false,
+            source_action: crate::midi2tab::MergeSourceAction::RemoveIfSuccessful,
+            dest_mode: crate::midi2tab::MergeDestMode::Auto,
+            custom_track: None,
+            editing_custom: None,
+        });
+    }
+
     fn try_shift_notes_and_bars(&mut self, dir: isize) {
         if let Err(msg) = self.current_editor_mut().shift_notes_and_bars(dir) {
             self.dialog = ActiveDialog::Error(msg);
@@ -1385,11 +1405,19 @@ impl RabitApp {
             return;
         }
         if ctx.input(|i| i.key_pressed(Key::ArrowUp)) {
-            self.current_editor_mut().move_note_vertical(-1);
+            if alt {
+                self.current_editor_mut().adjust_notes_semitones(12);
+            } else {
+                self.current_editor_mut().move_note_vertical(-1);
+            }
             return;
         }
         if ctx.input(|i| i.key_pressed(Key::ArrowDown)) {
-            self.current_editor_mut().move_note_vertical(1);
+            if alt {
+                self.current_editor_mut().adjust_notes_semitones(-12);
+            } else {
+                self.current_editor_mut().move_note_vertical(1);
+            }
             return;
         }
         if ctx.input(|i| i.key_pressed(Key::ArrowLeft)) {
@@ -1411,23 +1439,59 @@ impl RabitApp {
     }
 
     fn handle_global_shortcuts(&mut self, ctx: &Context) {
-        // egui-winit 0.31 swallows Ctrl+V (no Key::V event and no Event::Paste) whenever the OS
-        // clipboard is empty or holds non-text (e.g. an image). Detect the physical V edge on
-        // Windows so pasting Rabit's internal note clipboard always works reliably.
+        // egui-winit 0.31 swallows Ctrl+V (when clipboard is empty/non-text) and maps
+        // Windows CUA aliases (Ctrl+Insert, Shift+Insert, Ctrl+Shift+Insert, Shift+Delete,
+        // Ctrl+Shift+Delete) to Event::Copy / Event::Paste / Event::Cut without emitting
+        // Key::Insert or Key::Delete. Poll physical key states on Windows so clipboard and
+        // structural shift shortcuts never collide.
         #[cfg(target_os = "windows")]
-        let win_v_edge = {
+        let (
+            win_v_edge,
+            win_v_down,
+            win_c_down,
+            win_x_down,
+            win_ins_down,
+            win_ins_edge,
+            win_del_down,
+            win_del_edge,
+        ) = {
             #[link(name = "user32")]
             extern "system" {
                 fn GetAsyncKeyState(v_key: i32) -> i16;
             }
+            const VK_C: i32 = 0x43;
             const VK_V: i32 = 0x56;
+            const VK_X: i32 = 0x58;
+            const VK_INSERT: i32 = 0x2D;
+            const VK_DELETE: i32 = 0x2E;
+            let c_down = unsafe { (GetAsyncKeyState(VK_C) as u16 & 0x8000) != 0 };
             let v_down = unsafe { (GetAsyncKeyState(VK_V) as u16 & 0x8000) != 0 };
-            let edge = v_down && !self.win_v_was_down;
+            let x_down = unsafe { (GetAsyncKeyState(VK_X) as u16 & 0x8000) != 0 };
+            let ins_down = unsafe { (GetAsyncKeyState(VK_INSERT) as u16 & 0x8000) != 0 };
+            let del_down = unsafe { (GetAsyncKeyState(VK_DELETE) as u16 & 0x8000) != 0 };
+            let v_edge = v_down && !self.win_v_was_down;
+            let ins_edge = ins_down && !self.win_ins_was_down;
+            let del_edge = del_down && !self.win_del_was_down;
             self.win_v_was_down = v_down;
-            edge
+            self.win_ins_was_down = ins_down;
+            self.win_del_was_down = del_down;
+            (
+                v_edge, v_down, c_down, x_down, ins_down, ins_edge, del_down, del_edge,
+            )
         };
         #[cfg(not(target_os = "windows"))]
-        let win_v_edge = false;
+        let (
+            win_v_edge,
+            win_v_down,
+            win_c_down,
+            win_x_down,
+            win_ins_down,
+            win_ins_edge,
+            win_del_down,
+            win_del_edge,
+        ) = (false, false, false, false, false, false, false, false);
+
+        let pending_tab_cycle = std::mem::take(&mut self.pending_tab_cycle);
 
         let dialog_open = !matches!(self.dialog, ActiveDialog::None);
         if dialog_open {
@@ -1446,23 +1510,68 @@ impl RabitApp {
             return;
         }
 
+        if pending_tab_cycle != 0 && self.tabs.len() > 1 {
+            if pending_tab_cycle < 0 {
+                self.active_tab = if self.active_tab == 0 {
+                    self.tabs.len() - 1
+                } else {
+                    self.active_tab - 1
+                };
+            } else {
+                self.active_tab = (self.active_tab + 1) % self.tabs.len();
+            }
+            self.ensure_active_tab_visible = true;
+            ctx.memory_mut(|mem| {
+                if let Some(fid) = mem.focused() {
+                    mem.surrender_focus(fid);
+                }
+            });
+            return;
+        }
+
         let events = ctx.input(|i| i.events.clone());
         let mods = ctx.input(|i| i.modifiers);
         let ctrl = mods.ctrl || mods.command;
         let shift = mods.shift;
         let alt = mods.alt;
         let focused = ctx.input(|i| i.focused);
-        let key_del_or_ins = ctx.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Insert));
+        let key_del = ctx.input(|i| i.key_pressed(Key::Delete));
+        let key_ins = ctx.input(|i| i.key_pressed(Key::Insert));
+        let has_c = ctx.input(|i| i.key_pressed(Key::C));
+        let has_x = ctx.input(|i| i.key_pressed(Key::X));
+        let has_v = ctx.input(|i| i.key_pressed(Key::V));
+        let ins_del_active = key_del
+            || key_ins
+            || (focused && (win_ins_down || win_del_down || win_ins_edge || win_del_edge));
 
         let mut want_cut = false;
         let mut want_copy = false;
         let mut want_paste = false;
+        let mut saw_cua_copy_or_paste = false;
+        let mut saw_cua_cut = false;
         let mut wheel_zoom_steps = 0_i32;
         for ev in &events {
             match ev {
-                Event::Cut if !key_del_or_ins => want_cut = true,
-                Event::Copy if !key_del_or_ins => want_copy = true,
-                Event::Paste(_) if !key_del_or_ins => want_paste = true,
+                Event::Cut => {
+                    saw_cua_cut = true;
+                    if !ins_del_active && (!cfg!(target_os = "windows") || win_x_down || has_x) {
+                        want_cut = true;
+                    }
+                }
+                Event::Copy => {
+                    saw_cua_copy_or_paste = true;
+                    if !ins_del_active && (!cfg!(target_os = "windows") || win_c_down || has_c) {
+                        want_copy = true;
+                    }
+                }
+                Event::Paste(_) => {
+                    saw_cua_copy_or_paste = true;
+                    if !ins_del_active
+                        && (!cfg!(target_os = "windows") || win_v_down || win_v_edge || has_v)
+                    {
+                        want_paste = true;
+                    }
+                }
                 Event::MouseWheel {
                     delta, modifiers, ..
                 } if modifiers.ctrl || modifiers.command => {
@@ -1486,11 +1595,24 @@ impl RabitApp {
             self.step_zoom(wheel_zoom_steps);
         }
 
-        if want_cut || (ctrl && ctx.input(|i| i.key_pressed(Key::X))) {
+        let del_triggered = key_del
+            || (focused
+                && (win_del_edge || (win_del_down && saw_cua_cut && !win_x_down && !has_x)));
+        let ins_triggered = key_ins
+            || (focused
+                && (win_ins_edge
+                    || (win_ins_down
+                        && saw_cua_copy_or_paste
+                        && !win_c_down
+                        && !win_v_down
+                        && !has_c
+                        && !has_v)));
+
+        if want_cut || (ctrl && has_x) {
             self.current_editor_mut().copy(true);
             return;
         }
-        if want_copy || (ctrl && ctx.input(|i| i.key_pressed(Key::C))) {
+        if want_copy || (ctrl && has_c) {
             self.current_editor_mut().copy(false);
             return;
         }
@@ -1504,7 +1626,7 @@ impl RabitApp {
             self.trigger_paste();
             return;
         }
-        if !paste_suppressed && (want_paste || (ctrl && ctx.input(|i| i.key_pressed(Key::V)))) {
+        if !paste_suppressed && (want_paste || (ctrl && has_v)) {
             self.trigger_paste();
             return;
         }
@@ -1588,19 +1710,6 @@ impl RabitApp {
             }
             if ctx.input(|i| i.key_pressed(Key::W)) {
                 self.open_atr_dialog();
-                return;
-            }
-            if ctx.input(|i| i.key_pressed(Key::Tab)) && self.tabs.len() > 1 {
-                if shift {
-                    self.active_tab = if self.active_tab == 0 {
-                        self.tabs.len() - 1
-                    } else {
-                        self.active_tab - 1
-                    };
-                } else {
-                    self.active_tab = (self.active_tab + 1) % self.tabs.len();
-                }
-                self.ensure_active_tab_visible = true;
                 return;
             }
             if ctx.input(|i| i.key_pressed(Key::Z)) {
@@ -1688,7 +1797,7 @@ impl RabitApp {
                     .clear_track_effects_at_cursor_or_selection();
                 return;
             }
-            if ctx.input(|i| i.key_pressed(Key::Delete)) {
+            if del_triggered {
                 if shift {
                     self.try_shift_notes_and_bars(-1);
                 } else {
@@ -1696,7 +1805,7 @@ impl RabitApp {
                 }
                 return;
             }
-            if ctx.input(|i| i.key_pressed(Key::Insert)) {
+            if ins_triggered {
                 if shift {
                     self.try_shift_notes_and_bars(1);
                 } else {
@@ -1705,11 +1814,19 @@ impl RabitApp {
                 return;
             }
             if ctx.input(|i| i.key_pressed(Key::ArrowUp)) {
-                self.current_editor_mut().move_note_vertical(-1);
+                if alt {
+                    self.current_editor_mut().adjust_notes_semitones(12);
+                } else {
+                    self.current_editor_mut().move_note_vertical(-1);
+                }
                 return;
             }
             if ctx.input(|i| i.key_pressed(Key::ArrowDown)) {
-                self.current_editor_mut().move_note_vertical(1);
+                if alt {
+                    self.current_editor_mut().adjust_notes_semitones(-12);
+                } else {
+                    self.current_editor_mut().move_note_vertical(1);
+                }
                 return;
             }
             if ctx.input(|i| i.key_pressed(Key::ArrowLeft)) {
@@ -1759,6 +1876,8 @@ impl RabitApp {
             return;
         }
 
+        // macOS: laptops have no Insert key, so Option-arrows also shift bar lines.
+        #[cfg(target_os = "macos")]
         if alt {
             if ctx.input(|i| i.key_pressed(Key::ArrowLeft)) {
                 self.current_editor_mut().shift_bar_lines(-1);
@@ -1783,14 +1902,23 @@ impl RabitApp {
             return;
         }
         if ctx.input(|i| i.key_pressed(Key::ArrowUp)) {
-            self.current_editor_mut().move_cursor_string(-1);
+            if alt {
+                self.current_editor_mut().adjust_notes_semitones(1);
+            } else {
+                self.current_editor_mut().move_cursor_string(-1);
+            }
             return;
         }
         if ctx.input(|i| i.key_pressed(Key::ArrowDown)) {
-            self.current_editor_mut().move_cursor_string(1);
+            if alt {
+                self.current_editor_mut().adjust_notes_semitones(-1);
+            } else {
+                self.current_editor_mut().move_cursor_string(1);
+            }
             return;
         }
-        // macOS: Page Up/Down and Home/End move along the track, and Return plays it.
+        // macOS: Page Up/Down and Home/End move along the track, and Return
+        // plays it, or stops whatever is playing.
         #[cfg(target_os = "macos")]
         {
             let page = ctx.input(|i| {
@@ -1827,7 +1955,11 @@ impl RabitApp {
                 return;
             }
             if return_pressed(&events) {
-                self.start_play(true);
+                if self.midi.is_playing() {
+                    self.stop_playback_now(true);
+                } else {
+                    self.start_play(true);
+                }
                 return;
             }
         }
@@ -1844,10 +1976,19 @@ impl RabitApp {
             return;
         }
         if ctx.input(|i| i.key_pressed(Key::Backspace)) {
-            self.current_editor_mut().clear_at_cursor_or_selection(true);
+            // This is the main Delete key on a Mac, so there it still clears notes.
+            let ed = self.current_editor_mut();
+            let on_string = ed.current_track().is_some_and(|t| {
+                (0..t.string_count as isize).contains(&ed.cursor.visual_string)
+            });
+            if cfg!(target_os = "macos") && (on_string || ed.selection.is_some()) {
+                ed.clear_at_cursor_or_selection(true);
+            } else {
+                ed.backspace_text_row();
+            }
             return;
         }
-        if ctx.input(|i| i.key_pressed(Key::Delete)) {
+        if del_triggered {
             if shift {
                 self.current_editor_mut().shift_bar_lines(-1);
             } else {
@@ -1855,7 +1996,7 @@ impl RabitApp {
             }
             return;
         }
-        if ctx.input(|i| i.key_pressed(Key::Insert)) {
+        if ins_triggered {
             if shift {
                 self.current_editor_mut().shift_bar_lines(1);
             } else {
@@ -2059,7 +2200,7 @@ impl RabitApp {
             let redo_lbl = if cfg!(target_os = "macos") {
                 "Redo (Cmd+Shift+Z)"
             } else {
-                "Redo (Ctrl+Y)"
+                "Redo (Ctrl+Y / Ctrl+Shift+Z)"
             };
             if ui
                 .add_enabled(can_redo, egui::Button::new(redo_lbl))
@@ -2181,14 +2322,34 @@ impl RabitApp {
                     ui.close_menu();
                 }
             });
-            if ui.button(format!("Move Note Up ({mod_key}+Up)")).clicked() {
-                self.current_editor_mut().move_note_vertical(-1);
-                ui.close_menu();
-            }
-            if ui.button(format!("Move Note Down ({mod_key}+Down)")).clicked() {
-                self.current_editor_mut().move_note_vertical(1);
-                ui.close_menu();
-            }
+            ui.menu_button("Modify Notes", |ui| {
+                if ui.button(format!("Move Note Up ({mod_key}+Up)")).clicked() {
+                    self.current_editor_mut().move_note_vertical(-1);
+                    ui.close_menu();
+                }
+                if ui.button(format!("Move Note Down ({mod_key}+Down)")).clicked() {
+                    self.current_editor_mut().move_note_vertical(1);
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui.button("Increment Note (Alt+Up)").clicked() {
+                    self.current_editor_mut().adjust_notes_semitones(1);
+                    ui.close_menu();
+                }
+                if ui.button("Decrement Note (Alt+Down)").clicked() {
+                    self.current_editor_mut().adjust_notes_semitones(-1);
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui.button(format!("Transpose Note Up ({mod_key}+Alt+Up)")).clicked() {
+                    self.current_editor_mut().adjust_notes_semitones(12);
+                    ui.close_menu();
+                }
+                if ui.button(format!("Transpose Note Down ({mod_key}+Alt+Down)")).clicked() {
+                    self.current_editor_mut().adjust_notes_semitones(-12);
+                    ui.close_menu();
+                }
+            });
             ui.separator();
             if ui.button("Insert Chord / Scale Helper...").clicked() {
                 let start_vs = self.current_editor().cursor.visual_string.max(0) as usize;
@@ -2398,6 +2559,14 @@ impl RabitApp {
             }
             if ui.button("Move / Delete Tracks...").clicked() {
                 self.dialog = ActiveDialog::MoveTracks;
+                ui.close_menu();
+            }
+            let can_merge = self.current_editor().song.tracks.len() >= 2;
+            if ui
+                .add_enabled(can_merge, egui::Button::new("Merge Tracks..."))
+                .clicked()
+            {
+                self.open_merge_tracks_dialog();
                 ui.close_menu();
             }
         });
@@ -2826,6 +2995,36 @@ impl RabitApp {
 }
 
 impl eframe::App for RabitApp {
+    fn raw_input_hook(&mut self, ctx: &Context, raw_input: &mut egui::RawInput) {
+        let dialog_open = !matches!(self.dialog, ActiveDialog::None);
+        if dialog_open || ctx.wants_keyboard_input() {
+            self.pending_tab_cycle = 0;
+            return;
+        }
+        let mut tab_cycle: i8 = 0;
+        raw_input.events.retain(|ev| {
+            if let Event::Key {
+                key: Key::Tab,
+                pressed,
+                repeat,
+                modifiers,
+                ..
+            } = ev
+            {
+                if modifiers.ctrl || modifiers.command {
+                    if *pressed && !*repeat {
+                        tab_cycle = if modifiers.shift { -1 } else { 1 };
+                    }
+                    return false;
+                }
+            }
+            true
+        });
+        if tab_cycle != 0 {
+            self.pending_tab_cycle = tab_cycle;
+        }
+    }
+
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         #[cfg(target_os = "macos")]
         self.process_native_menu(ctx);
@@ -6391,7 +6590,7 @@ pub fn sc(s: &str) -> String {
             "Ctrl+#" => Some("⌘I"),
             "F5" => Some("↩ or F5"),
             "F6" => Some("⌘↩ or F6"),
-            "F8" => Some("⌘. or F8"),
+            "F8" => Some("↩, ⌘. or F8"),
             _ => None,
         };
         if let Some(m) = special {

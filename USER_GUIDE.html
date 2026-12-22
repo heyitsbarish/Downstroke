@@ -486,7 +486,7 @@
 <body>
 
 <div class="mobile-bar">
-  <strong>Rabit v1.2.6 User Guide</strong>
+  <strong>Rabit v1.2.7 User Guide</strong>
   <button class="theme-btn" type="button" id="menuToggle">Sections</button>
 </div>
 
@@ -497,7 +497,7 @@
         <div class="brand-badge">R</div>
         <div>
           <h1>Rabit User Guide</h1>
-          <small>v1.2.6 &middot; Tablature &amp; MIDI</small>
+          <small>v1.2.7 &middot; Tablature &amp; MIDI</small>
         </div>
       </div>
       <button class="theme-btn" type="button" id="themeToggle" title="Toggle Light/Dark Mode">Theme</button>
@@ -735,7 +735,7 @@
       <h3 id="track-effects">Unified Track Effects (<kbd>F</kbd> / <kbd>Shift</kbd>+<kbd>F</kbd>)</h3>
       <p>
         Press <kbd>F</kbd> (or <kbd>Shift</kbd>+<kbd>F</kbd> to pre-tick the last effect you applied) to open the single-window <strong>Create / Edit Track Effects</strong> dialog for the current space.
-        Once open, press any letter key (<kbd>T</kbd> Tempo, <kbd>I</kbd> Instrument, <kbd>V</kbd> Volume, <kbd>P</kbd> Pan, <kbd>B</kbd> Pitch Bend, <kbd>R</kbd> Reverb, <kbd>M</kbd> Modulation, <kbd>C</kbd> Chorus, <kbd>L</kbd> CC7, <kbd>E</kbd> CC11) to jump straight to that input, or open it directly via <strong>Create &rarr; Specific Track Effect</strong> (<kbd>Ctrl</kbd>+<kbd>T</kbd>/<kbd>I</kbd>/<kbd>H</kbd>/<kbd>Q</kbd>).
+        Once open, press any letter key (<kbd>T</kbd> Tempo, <kbd>I</kbd> Instrument, <kbd>V</kbd> Volume, <kbd>P</kbd> Pan, <kbd>B</kbd> Pitch Bend, <kbd>R</kbd> Reverb, <kbd>M</kbd> Modulation, <kbd>C</kbd> Chorus, <kbd>L</kbd> CC7, <kbd>E</kbd> CC11, <kbd>N</kbd> Title, <kbd>K</kbd> Color) to jump straight to that input, or open it directly via <strong>Create &rarr; Specific Track Effect</strong> (<kbd>Ctrl</kbd>+<kbd>T</kbd>/<kbd>I</kbd>/<kbd>H</kbd>/<kbd>Q</kbd>).
         Unlike string effects, Track Effects live in the space's bottom <strong>FX</strong> lane (with descriptive hover tooltips showing icons and exact values) and change track-wide MIDI state from that space forward:
       </p>
       <ul>
@@ -903,7 +903,7 @@
           </tr>
           <tr>
             <td><strong>MIDI Import</strong></td>
-            <td>Tune new-song tuning strategy (<em>Standard</em>, <em>Smart</em>, or <em>Always Free-Form</em> 7-string range fit), automatic non-ringing track detection (preserving non-ringing status across subsequent instrument changes on the track), <strong>Attempt to detect alternate time regions (triplets, 32nds, tuplets)</strong> (enabled by default), muted string (<code>x</code>) hit detection, and duration-matching stop (<code>*</code>) placement with optional close-note suppression (1–3 spaces).</td>
+            <td>Tune new-song tuning strategy (<em>Standard</em>, <em>Smart</em>, or <em>Always Free-Form</em> 7/8-string range fit), automatic non-ringing track detection (preserving non-ringing status across subsequent instrument changes on the track), <strong>Attempt to detect alternate time regions (triplets, 32nds, tuplets)</strong> (enabled by default), muted string (<code>x</code>) hit detection, and duration-matching stop (<code>*</code>) placement with optional close-note suppression (1–3 spaces). See <a href="https://github.com/Roph/Rabit/wiki/Rabit's-MIDI-Importer" target="_blank" rel="noopener">Rabit's MIDI Importer on the Wiki</a> for a full walkthrough and technical details.</td>
           </tr>
           <tr>
             <td><strong>Songs</strong></td>
@@ -950,7 +950,7 @@
           <tr><td><kbd>0</kbd> – <kbd>9</kbd></td><td>Entry</td><td>Enter fret number or GM drum key (two digits combine up to Track Highest Note)</td></tr>
           <tr><td><kbd>x</kbd> / <kbd>*</kbd></td><td>Entry</td><td>Enter Muted String (<code>x</code>) or Stop Ring (<code>*</code>)</td></tr>
           <tr><td><kbd>Space</kbd></td><td>Entry</td><td>Clear note, text, track effects, or cleanly aligned ATR slice at cursor/selection</td></tr>
-          <tr><td><kbd>Backspace</kbd></td><td>Entry</td><td>Clear note or string effect at cursor</td></tr>
+          <tr><td><kbd>Backspace</kbd></td><td>Entry</td><td>Delete previous character on top/bottom text rows (no-op on notes)</td></tr>
           <tr><td><kbd>&larr;</kbd> <kbd>&rarr;</kbd> <kbd>&uarr;</kbd> <kbd>&darr;</kbd></td><td>Navigation</td><td>Move cursor left/right by space or up/down across strings and text rows</td></tr>
           <tr><td><kbd>Ctrl</kbd>+<kbd>&larr;</kbd> / <kbd>&rarr;</kbd></td><td>Navigation</td><td>Move cursor backward/forward by one bar (hold <kbd>Shift</kbd> to select)</td></tr>
           <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>&larr;</kbd> / <kbd>&rarr;</kbd></td><td>Navigation</td><td>Jump to previous / next Staff Break (hold <kbd>Shift</kbd> to select)</td></tr>
@@ -961,11 +961,13 @@
           <tr><td>Drag / <kbd>Shift</kbd>+Navigation</td><td>Selection</td><td>Create or extend space selection range</td></tr>
           <tr><td><kbd>Shift</kbd>+<kbd>PgUp</kbd> / <kbd>PgDn</kbd></td><td>Selection</td><td>Switch tracks while expanding selection to All Tracks</td></tr>
           <tr><td><kbd>Ctrl</kbd>+<kbd>C</kbd> / <kbd>X</kbd> / <kbd>V</kbd></td><td>Clipboard</td><td>Copy / Cut / Paste selected spaces and track effects (uses <kbd>Cmd</kbd> on macOS)</td></tr>
-          <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Y</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd></td><td>History</td><td>Undo / Redo (on macOS, <kbd>Cmd</kbd>+<kbd>Z</kbd> and <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd>)</td></tr>
+          <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Y</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd></td><td>History</td><td>Undo / Redo (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> also redoes on Windows/Linux; <kbd>Cmd</kbd>+<kbd>Z</kbd> / <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> on macOS)</td></tr>
           <tr><td><kbd>Ins</kbd> / <kbd>Del</kbd></td><td>Structure</td><td>Shift notes right / left on current track (<kbd>Ctrl</kbd> shifts All Tracks)</td></tr>
           <tr><td><kbd>Shift</kbd>+<kbd>Ins</kbd> / <kbd>Del</kbd></td><td>Structure</td><td>Shift bar lines right / left across song</td></tr>
           <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Ins</kbd> / <kbd>Del</kbd></td><td>Structure</td><td>Shift both notes and bar lines right / left across All Tracks</td></tr>
           <tr><td><kbd>Ctrl</kbd>+<kbd>&uarr;</kbd> / <kbd>&darr;</kbd></td><td>Structure</td><td>Move fretted note vertically to adjacent string while keeping pitch</td></tr>
+          <tr><td><kbd>Alt</kbd>+<kbd>&uarr;</kbd> / <kbd>&darr;</kbd></td><td>Structure</td><td>Increment / decrement note(s) by 1 semitone / fret</td></tr>
+          <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>&uarr;</kbd> / <kbd>&darr;</kbd></td><td>Structure</td><td>Transpose note(s) up / down by 1 octave (12 semitones)</td></tr>
           <tr><td><kbd>|</kbd></td><td>Create</td><td>Toggle Bar Line at cursor</td></tr>
           <tr><td><kbd>Ctrl</kbd>+<kbd>K</kbd></td><td>Create</td><td>Toggle Double Bar / Staff Break</td></tr>
           <tr><td><kbd>Ctrl</kbd>+<kbd>E</kbd> / <kbd>[</kbd></td><td>Create</td><td>Toggle Open Repeat</td></tr>
@@ -975,10 +977,10 @@
           <tr><td><kbd>Ctrl</kbd>+<kbd>L</kbd></td><td>Song</td><td>Open Title &amp; Comments (Song Information)</td></tr>
           <tr><td><kbd>Ctrl</kbd>+<kbd>M</kbd></td><td>Song</td><td>Open Tempo &amp; Tap Tempo dialog</td></tr>
           <tr><td><kbd>(</kbd> <kbd>h</kbd> <kbd>p</kbd> <kbd>b</kbd> <kbd>^</kbd> <kbd>r</kbd> <kbd>/</kbd> <kbd>\</kbd> <kbd>~</kbd> <kbd>&lt;</kbd> <kbd>{</kbd> <kbd>s</kbd> <kbd>t</kbd> <kbd>w</kbd></td><td>String FX</td><td>Toggle Soft, Hammer, Pull-Off, Bend, Bend Up, Release, Slide Up/Down, Vibrato, Harmonic, Tremolo, Slap, Tap, or Whammy (case-insensitive)</td></tr>
-          <tr><td><kbd>F</kbd> / <kbd>Shift</kbd>+<kbd>F</kbd></td><td>Track FX</td><td>Open Track Effects at cursor (press <code>T,I,V,P,B,R,M,C,L,E</code> inside dialog to jump straight to a parameter)</td></tr>
+          <tr><td><kbd>F</kbd> / <kbd>Shift</kbd>+<kbd>F</kbd></td><td>Track FX</td><td>Open Track Effects at cursor (press <code>T,I,V,P,B,R,M,C,L,E,N,K</code> inside dialog to jump straight to a parameter)</td></tr>
           <tr><td><kbd>Ctrl</kbd>+<kbd>T</kbd> / <kbd>I</kbd> / <kbd>H</kbd> / <kbd>Q</kbd></td><td>Track FX</td><td>Open Track Effects focused on Tempo / Instrument / Volume / Controllers (<kbd>Ctrl</kbd>+<kbd>Q</kbd> on Windows/Linux; <kbd>Cmd</kbd>+<kbd>Q</kbd> quits on macOS)</td></tr>
           <tr><td><kbd>Ctrl</kbd>+<kbd>D</kbd> / <kbd>Ctrl</kbd>+<kbd>U</kbd></td><td>Track FX</td><td>Toggle pick Stroke Down / Stroke Up on active space</td></tr>
-          <tr><td><kbd>Ctrl</kbd>+<kbd>Backspace</kbd></td><td>Track FX</td><td>Clear Track Effects at cursor or across selection</td></tr>
+          <tr><td><kbd>Ctrl</kbd>+<kbd>Backspace</kbd></td><td>Track FX</td><td>Clear Track Effects only at cursor or across selection</td></tr>
           <tr><td>Right-Click Selection</td><td>Track FX</td><td>Open Fade/Slide Effect... automation or selective Clear... submenu</td></tr>
           <tr><td><kbd>Ctrl</kbd>+<kbd>A</kbd></td><td>Tracks</td><td>Open Track Properties for active track</td></tr>
           <tr><td>Right-Click Track Text / Collapse Icon</td><td>Tracks</td><td>Hide/Show All Track Text Lines, Collapse all other tracks, or Expand All Tracks</td></tr>

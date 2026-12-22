@@ -50,6 +50,10 @@ pub enum MenuCmd {
     ShiftNotesAndBarsRight,
     MoveNoteUp,
     MoveNoteDown,
+    IncrementNote,
+    DecrementNote,
+    OctaveUp,
+    OctaveDown,
     DuplicateBar,
     CopyBarIntoNext,
     FadeSlide,
@@ -76,6 +80,7 @@ pub enum MenuCmd {
     StopString,
     AddTrack,
     MoveTracks,
+    MergeTracks,
     PlayAll,
     PlayTrack,
     Stop,
@@ -120,6 +125,8 @@ impl MenuCmd {
             MenuCmd::TrackProperties => key(Key::A, cmd),
             MenuCmd::MoveNoteUp => key(Key::ArrowUp, cmd),
             MenuCmd::MoveNoteDown => key(Key::ArrowDown, cmd),
+            MenuCmd::IncrementNote => key(Key::ArrowUp, Modifiers::ALT),
+            MenuCmd::DecrementNote => key(Key::ArrowDown, Modifiers::ALT),
             MenuCmd::ClearTrackEffects => key(Key::Backspace, cmd),
             // Control-key editing shortcuts in text fields.
             MenuCmd::ToggleOpenRepeat => key(Key::E, Modifiers::CTRL),
@@ -161,6 +168,7 @@ pub struct MenuState {
     pub can_fade_slide: bool,
     pub has_selection: bool,
     pub can_remove_atr: bool,
+    pub can_merge_tracks: bool,
     pub multiple_tabs: bool,
     pub is_playing: bool,
     pub metronome: bool,
@@ -189,6 +197,7 @@ impl MenuState {
             C::CreateAtr => self.has_selection,
             C::RemoveAtr => self.can_remove_atr,
             C::SaveAll | C::NextTab | C::PrevTab => self.multiple_tabs,
+            C::MergeTracks => self.can_merge_tracks,
             C::Stop => self.is_playing,
             C::ToggleOpenRepeat => self.open_repeat.is_some(),
             C::RepeatClose => self.close_repeat.is_some(),
@@ -353,8 +362,19 @@ pub fn app_menus() -> Vec<TopMenu> {
                         Item(C::ShiftNotesAndBarsRight, "Shift Notes and Bar Lines Right", Some("Cmd+Alt+Right")),
                     ],
                 ),
-                Item(C::MoveNoteUp, "Move Note Up a String", Some("Cmd+Up")),
-                Item(C::MoveNoteDown, "Move Note Down a String", Some("Cmd+Down")),
+                Sub(
+                    "Modify Notes",
+                    vec![
+                        Item(C::MoveNoteUp, "Move Up a String", Some("Cmd+Up")),
+                        Item(C::MoveNoteDown, "Move Down a String", Some("Cmd+Down")),
+                        Sep,
+                        Item(C::IncrementNote, "Raise One Fret", Some("Alt+Up")),
+                        Item(C::DecrementNote, "Lower One Fret", Some("Alt+Down")),
+                        Sep,
+                        Item(C::OctaveUp, "Raise One Octave", Some("Cmd+Alt+Up")),
+                        Item(C::OctaveDown, "Lower One Octave", Some("Cmd+Alt+Down")),
+                    ],
+                ),
                 Sep,
                 Item(C::DuplicateBar, "Duplicate Current Bar", Some("Cmd+D")),
                 Item(C::CopyBarIntoNext, "Copy Bar Into Next Bar", Some("Cmd+Shift+D")),
@@ -398,6 +418,9 @@ pub fn app_menus() -> Vec<TopMenu> {
                         Item(C::TrackEffect(Fx::Reverb), "Reverb…", None),
                         Item(C::TrackEffect(Fx::Chorus), "Chorus…", None),
                         Sep,
+                        Item(C::TrackEffect(Fx::ExtTitle), "Track Title…", None),
+                        Item(C::TrackEffect(Fx::ExtColor), "Track Color…", None),
+                        Sep,
                         Item(C::StrokeDown, "Stroke Down", Some("Ctrl+D")),
                         Item(C::StrokeUp, "Stroke Up", Some("Ctrl+U")),
                     ],
@@ -426,6 +449,7 @@ pub fn app_menus() -> Vec<TopMenu> {
                 Sep,
                 Item(C::AddTrack, "New Track…", Some("Cmd+Alt+N")),
                 Item(C::MoveTracks, "Move / Delete Tracks…", None),
+                Item(C::MergeTracks, "Merge Tracks…", None),
             ],
         },
         TopMenu {
@@ -787,6 +811,7 @@ impl RabitApp {
             can_fade_slide: sel_len >= 3,
             has_selection: ed.selection.is_some(),
             can_remove_atr: ed.can_remove_atr(),
+            can_merge_tracks: ed.song.tracks.len() >= 2,
             multiple_tabs: self.tabs.len() > 1,
             is_playing: self.midi.is_playing(),
             metronome: self.options.metronome_enabled,
@@ -931,6 +956,18 @@ impl RabitApp {
             C::MoveNoteDown => {
                 self.current_editor_mut().move_note_vertical(1);
             }
+            C::IncrementNote => {
+                self.current_editor_mut().adjust_notes_semitones(1);
+            }
+            C::DecrementNote => {
+                self.current_editor_mut().adjust_notes_semitones(-1);
+            }
+            C::OctaveUp => {
+                self.current_editor_mut().adjust_notes_semitones(12);
+            }
+            C::OctaveDown => {
+                self.current_editor_mut().adjust_notes_semitones(-12);
+            }
             C::DuplicateBar => self.current_editor_mut().duplicate_current_bar(),
             C::CopyBarIntoNext => self.current_editor_mut().paste_bar_into_next(),
             C::FadeSlide => self.open_fade_slide_dialog(),
@@ -1002,6 +1039,7 @@ impl RabitApp {
             }
             C::AddTrack => self.open_add_track_dialog(),
             C::MoveTracks => self.dialog = ActiveDialog::MoveTracks,
+            C::MergeTracks => self.open_merge_tracks_dialog(),
             C::PlayAll => self.start_play(false),
             C::PlayTrack => self.start_play(true),
             C::Stop => self.stop_playback_now(true),

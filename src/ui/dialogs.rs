@@ -9,8 +9,8 @@ use crate::midi::{MidiEngine, BUILTIN_SYNTH_PORT_NAME};
 #[cfg(target_os = "macos")]
 use super::mac_widgets::checkbox;
 use crate::midi2tab::{
-    configure_auto_new_track, retarget_clipboard_spaces, MidiImportSettings, SmfTrackInfo,
-    MAX_RABIT_TRACKS,
+    configure_auto_new_track, retarget_clipboard_spaces, MergeDestMode, MergeSourceAction,
+    MidiImportSettings, SmfTrackInfo, MAX_RABIT_TRACKS,
 };
 use crate::model::{
     gm_drum_kit_emoji, gm_drum_kit_name, gm_instrument_emoji, track_fx, track_instrument_emoji,
@@ -179,6 +179,16 @@ macro_rules! ext_label {
     };
 }
 
+#[derive(Clone, Debug)]
+pub struct MergeTracksState {
+    pub source_checked: Vec<bool>,
+    pub merge_fx: bool,
+    pub source_action: MergeSourceAction,
+    pub dest_mode: MergeDestMode,
+    pub custom_track: Option<Track>,
+    pub editing_custom: Option<NewTrackEditorState>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TrackEffectFocus {
     None,
@@ -193,6 +203,8 @@ pub enum TrackEffectFocus {
     Chorus,
     ExtCc7,
     ExtCc11,
+    ExtTitle,
+    ExtColor,
 }
 
 #[derive(Clone, Debug)]
@@ -287,6 +299,7 @@ pub enum ActiveDialog {
         tempo: u16,
     },
     MoveTracks,
+    MergeTracks(MergeTracksState),
     AddBars {
         num_bars: usize,
         spaces_per_bar: usize,
@@ -1148,6 +1161,10 @@ pub fn render_active_dialog(
                         TrackEffectFocus::ExtCc7
                     } else if i.key_pressed(egui::Key::E) {
                         TrackEffectFocus::ExtCc11
+                    } else if i.key_pressed(egui::Key::N) {
+                        TrackEffectFocus::ExtTitle
+                    } else if i.key_pressed(egui::Key::K) {
+                        TrackEffectFocus::ExtColor
                     } else {
                         TrackEffectFocus::None
                     }
@@ -1167,6 +1184,8 @@ pub fn render_active_dialog(
                 TrackEffectFocus::Chorus => *en_chorus = true,
                 TrackEffectFocus::ExtCc7 => *en_ext_cc7 = true,
                 TrackEffectFocus::ExtCc11 => *en_ext_cc11 = true,
+                TrackEffectFocus::ExtTitle => *en_ext_title = true,
+                TrackEffectFocus::ExtColor => *en_ext_color = true,
                 TrackEffectFocus::Controller | TrackEffectFocus::None => {}
             }
 
@@ -1553,6 +1572,9 @@ pub fn render_active_dialog(
                                         )
                                     })
                                     .inner;
+                                if focus_req == TrackEffectFocus::ExtTitle {
+                                    r.request_focus();
+                                }
                                 if enter_pressed && r.lost_focus() {
                                     any_input_confirmed = true;
                                 }
@@ -1568,30 +1590,36 @@ pub fn render_active_dialog(
                                 ui.horizontal(|ui| {
                                     let mut rgb =
                                         parse_hex_rgb(ext_color_val).unwrap_or([99, 102, 241]);
-                                    ui.add_enabled_ui(*en_ext_color, |ui| {
-                                        if ui.color_edit_button_srgb(&mut rgb).changed() {
-                                            *ext_color_val = format!(
-                                                "#{:02X}{:02X}{:02X}",
-                                                rgb[0], rgb[1], rgb[2]
+                                    let r = ui
+                                        .add_enabled_ui(*en_ext_color, |ui| {
+                                            if ui.color_edit_button_srgb(&mut rgb).changed() {
+                                                *ext_color_val = format!(
+                                                    "#{:02X}{:02X}{:02X}",
+                                                    rgb[0], rgb[1], rgb[2]
+                                                );
+                                            }
+                                            let r = modern_text_input(
+                                                ui,
+                                                &palette,
+                                                ext_color_val,
+                                                96.0,
+                                                "#RRGGBB",
                                             );
-                                        }
-                                        let r = modern_text_input(
-                                            ui,
-                                            &palette,
-                                            ext_color_val,
-                                            96.0,
-                                            "#RRGGBB",
-                                        );
-                                        if enter_pressed && r.lost_focus() {
-                                            any_input_confirmed = true;
-                                        }
-                                        if modern_secondary_button(ui, &palette, "Revert")
-                                            .on_hover_text("Revert to track default color")
-                                            .clicked()
-                                        {
-                                            ext_color_val.clear();
-                                        }
-                                    });
+                                            if modern_secondary_button(ui, &palette, "Revert")
+                                                .on_hover_text("Revert to track default color")
+                                                .clicked()
+                                            {
+                                                ext_color_val.clear();
+                                            }
+                                            r
+                                        })
+                                        .inner;
+                                    if focus_req == TrackEffectFocus::ExtColor {
+                                        r.request_focus();
+                                    }
+                                    if enter_pressed && r.lost_focus() {
+                                        any_input_confirmed = true;
+                                    }
                                 });
                                 ui.label("");
                                 ui.end_row();
@@ -2999,6 +3027,22 @@ pub fn render_active_dialog(
                                                     )
                                                     .wrap_mode(egui::TextWrapMode::Wrap),
                                                 );
+                                                ui.add_space(2.0);
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new("Documentation:")
+                                                            .size(11.0)
+                                                            .color(palette.text_muted),
+                                                    );
+                                                    ui.hyperlink_to(
+                                                        egui::RichText::new(
+                                                            "Rabit's MIDI Importer (Wiki)",
+                                                        )
+                                                        .size(11.0)
+                                                        .color(palette.accent),
+                                                        "https://github.com/Roph/Rabit/wiki/Rabit's-MIDI-Importer",
+                                                    );
+                                                });
                                                 ui.add_space(4.0);
 
                                                 let subtab_id = egui::Id::new("rabit_midi_import_subtab");
@@ -3837,6 +3881,440 @@ pub fn render_active_dialog(
                 close = true;
             }
         }
+        ActiveDialog::MergeTracks(state) => {
+            let track_count = editor.song.tracks.len();
+            if state.source_checked.len() != track_count {
+                state.source_checked.resize(track_count, false);
+            }
+            if let MergeDestMode::Existing(di) = state.dest_mode {
+                if di >= track_count {
+                    state.dest_mode = MergeDestMode::Auto;
+                }
+            }
+            let ch_map = editor.song.compute_midi_channel_map();
+            let mut merge_clicked = false;
+            let mut cancel_clicked = false;
+            let mut open_custom_editor = false;
+
+            let selected_sources: Vec<usize> = state
+                .source_checked
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &c)| if c { Some(i) } else { None })
+                .collect();
+
+            let mut participating = selected_sources.clone();
+            if let MergeDestMode::Existing(di) = state.dest_mode {
+                if !participating.contains(&di) {
+                    participating.push(di);
+                }
+            }
+            let mixed_drum_error = participating.len() >= 2
+                && participating.iter().any(|&i| {
+                    editor.song.tracks[i].is_drum != editor.song.tracks[participating[0]].is_drum
+                });
+            let enough_sources = match state.dest_mode {
+                MergeDestMode::Existing(di) => selected_sources.iter().any(|&i| i != di),
+                _ => selected_sources.len() >= 2,
+            };
+            let first_is_drum = participating
+                .first()
+                .is_some_and(|&i| editor.song.tracks[i].is_drum);
+            let custom_type_mismatch = matches!(state.dest_mode, MergeDestMode::NewCustom)
+                && state
+                    .custom_track
+                    .as_ref()
+                    .is_some_and(|ct| !participating.is_empty() && ct.is_drum != first_is_drum);
+            let custom_missing =
+                matches!(state.dest_mode, MergeDestMode::NewCustom) && state.custom_track.is_none();
+
+            let win_closed = modern_window(
+                ctx,
+                &palette,
+                egui::Id::new("rabit_merge_tracks_win"),
+                "Merge Tracks",
+                520.0,
+                |ui, win_w| {
+                    modern_body(ui, 14, 10, |ui| {
+                        let inner_w = win_w - 28.0;
+                        ui.set_width(inner_w);
+
+                        // Top dropdown: what to do with source tracks
+                        ui.horizontal(|ui| {
+                            form_label(ui, &palette, "Source tracks after merge:");
+                            let action_label = match state.source_action {
+                                MergeSourceAction::RemoveIfSuccessful => {
+                                    "Remove source tracks (If successful)"
+                                }
+                                MergeSourceAction::Keep => "Keep source tracks",
+                            };
+                            egui::ComboBox::from_id_salt("merge_source_action_cb")
+                                .width(270.0)
+                                .selected_text(action_label)
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut state.source_action,
+                                        MergeSourceAction::RemoveIfSuccessful,
+                                        "Remove source tracks (If successful)",
+                                    );
+                                    ui.selectable_value(
+                                        &mut state.source_action,
+                                        MergeSourceAction::Keep,
+                                        "Keep source tracks",
+                                    );
+                                });
+                        });
+                        ui.add_space(6.0);
+
+                        modern_section_header(ui, &palette, "Select Source Tracks", None, true);
+                        ui.add_space(4.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("merge_tracks_src_scroll")
+                            .max_height(210.0)
+                            .show(ui, |ui| {
+                                ui.set_width(inner_w);
+                                for i in 0..track_count {
+                                    let tr = &editor.song.tracks[i];
+                                    let is_ch10 = ch_map.get(i).copied() == Some(9);
+                                    let emoji = track_instrument_emoji(tr, is_ch10);
+                                    let inst_name = track_instrument_name(tr, is_ch10);
+                                    let str_lim = (tr.string_count as usize).clamp(1, 8);
+                                    let note_cnt: usize = tr
+                                        .spaces
+                                        .iter()
+                                        .map(|sp| {
+                                            sp.notes[..str_lim]
+                                                .iter()
+                                                .filter(|&&n| n >= 0x80)
+                                                .count()
+                                        })
+                                        .sum();
+                                    let fx_cnt: usize = tr
+                                        .track_effects
+                                        .values()
+                                        .map(|v| v.len())
+                                        .sum::<usize>()
+                                        + tr.ext_cc7.len()
+                                        + tr.ext_cc11.len()
+                                        + tr.ext_titles.len()
+                                        + tr.ext_colors.len();
+                                    let title_part = tr
+                                        .ext_title
+                                        .as_deref()
+                                        .filter(|s| !s.trim().is_empty())
+                                        .map(|s| format!(" \"{}\" ·", s.trim()))
+                                        .unwrap_or_default();
+                                    let label = format!(
+                                        "Track {}: {emoji}{title_part} {inst_name} ({} str · {note_cnt} notes · {fx_cnt} FX)",
+                                        i + 1,
+                                        tr.string_count
+                                    );
+                                    modern_checkbox(
+                                        ui,
+                                        &palette,
+                                        &mut state.source_checked[i],
+                                        &label,
+                                    );
+                                }
+                            });
+
+                        ui.add_space(4.0);
+                        modern_checkbox(
+                            ui,
+                            &palette,
+                            &mut state.merge_fx,
+                            "Also merge Track Effects (FX) from source tracks (otherwise notes only)",
+                        );
+                        ui.add_space(8.0);
+
+                        modern_section_header(ui, &palette, "Destination Track", None, true);
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            form_label(ui, &palette, "Destination:");
+                            let dest_label = match state.dest_mode {
+                                MergeDestMode::Auto => {
+                                    "Auto-generated track (fit all notes)".to_string()
+                                }
+                                MergeDestMode::NewCustom => match &state.custom_track {
+                                    Some(ct) => format!(
+                                        "New custom track ({}, {} str, max fret {})",
+                                        track_instrument_name(ct, ct.is_drum),
+                                        ct.string_count,
+                                        ct.highest_note
+                                    ),
+                                    None => {
+                                        "New custom track (not configured yet)...".to_string()
+                                    }
+                                },
+                                MergeDestMode::Existing(di) => {
+                                    if let Some(tr) = editor.song.tracks.get(di) {
+                                        let is_ch10 = ch_map.get(di).copied() == Some(9);
+                                        format!(
+                                            "Existing: Track {} ({} {})",
+                                            di + 1,
+                                            track_instrument_emoji(tr, is_ch10),
+                                            track_instrument_name(tr, is_ch10)
+                                        )
+                                    } else {
+                                        "Existing track".to_string()
+                                    }
+                                }
+                            };
+                            egui::ComboBox::from_id_salt("merge_dest_cb")
+                                .width((inner_w - 92.0).max(180.0))
+                                .selected_text(dest_label)
+                                .show_ui(ui, |ui| {
+                                    if ui
+                                        .selectable_label(
+                                            state.dest_mode == MergeDestMode::Auto,
+                                            "Auto-generated track (fit all notes)",
+                                        )
+                                        .clicked()
+                                    {
+                                        state.dest_mode = MergeDestMode::Auto;
+                                    }
+                                    if ui
+                                        .selectable_label(
+                                            state.dest_mode == MergeDestMode::NewCustom,
+                                            "New custom track (configure strings/tuning)...",
+                                        )
+                                        .clicked()
+                                    {
+                                        state.dest_mode = MergeDestMode::NewCustom;
+                                        if state.custom_track.is_none() {
+                                            open_custom_editor = true;
+                                        }
+                                    }
+                                    ui.separator();
+                                    for i in 0..track_count {
+                                        let tr = &editor.song.tracks[i];
+                                        let is_ch10 = ch_map.get(i).copied() == Some(9);
+                                        let txt = format!(
+                                            "Existing: Track {} ({} {})",
+                                            i + 1,
+                                            track_instrument_emoji(tr, is_ch10),
+                                            track_instrument_name(tr, is_ch10)
+                                        );
+                                        if ui
+                                            .selectable_label(
+                                                state.dest_mode == MergeDestMode::Existing(i),
+                                                txt,
+                                            )
+                                            .clicked()
+                                        {
+                                            state.dest_mode = MergeDestMode::Existing(i);
+                                        }
+                                    }
+                                });
+                        });
+
+                        if state.dest_mode == MergeDestMode::NewCustom {
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                if modern_secondary_button(
+                                    ui,
+                                    &palette,
+                                    if state.custom_track.is_some() {
+                                        "Edit Custom Track..."
+                                    } else {
+                                        "Configure Custom Track..."
+                                    },
+                                )
+                                .clicked()
+                                {
+                                    open_custom_editor = true;
+                                }
+                            });
+                        }
+
+                        if let MergeDestMode::Existing(_) = state.dest_mode {
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(
+                                    "Existing notes on the destination track will be preserved and re-mapped together with the source tracks.",
+                                )
+                                .size(11.0)
+                                .color(palette.text_muted),
+                            );
+                        }
+
+                        if mixed_drum_error {
+                            ui.add_space(6.0);
+                            ui.label(
+                                egui::RichText::new(
+                                    "Cannot mix drum tracks (Ch 10) with pitched instrument tracks.",
+                                )
+                                .size(11.0)
+                                .color(egui::Color32::from_rgb(248, 113, 113)),
+                            );
+                        } else if custom_type_mismatch {
+                            ui.add_space(6.0);
+                            ui.label(
+                                egui::RichText::new(
+                                    "Custom destination track type (Drum vs. Pitched) must match the selected source tracks.",
+                                )
+                                .size(11.0)
+                                .color(egui::Color32::from_rgb(248, 113, 113)),
+                            );
+                        }
+                    });
+
+                    modern_footer(ui, &palette, win_w, |ui| {
+                        let can_merge = enough_sources
+                            && !mixed_drum_error
+                            && !custom_type_mismatch
+                            && !custom_missing;
+                        if ui
+                            .add_enabled(can_merge, egui::Button::new("Merge Tracks"))
+                            .clicked()
+                        {
+                            merge_clicked = true;
+                        }
+                        if modern_secondary_button(ui, &palette, "Cancel").clicked() {
+                            cancel_clicked = true;
+                        }
+                    });
+                },
+            );
+
+            if open_custom_editor {
+                let is_drum = first_is_drum;
+                let base_tr = state.custom_track.clone().unwrap_or_else(|| {
+                    if let Some(&first_i) = participating.first() {
+                        let mut t = editor.song.tracks[first_i].clone();
+                        t.spaces.clear();
+                        t.track_effects.clear();
+                        t.ext_cc7.clear();
+                        t.ext_cc11.clear();
+                        t.ext_titles.clear();
+                        t.ext_colors.clear();
+                        t
+                    } else if is_drum {
+                        Track::new(InstrumentKind::Drums6, 0, 0)
+                    } else {
+                        Track::new(InstrumentKind::Guitar6, 0, 0)
+                    }
+                });
+                state.editing_custom = Some(NewTrackEditorState {
+                    row_idx: 0,
+                    lock_drum_mode: is_drum,
+                    tab: TrackPropTab::Main,
+                    draft: base_tr,
+                    selected_preset: "Custom".to_string(),
+                    selected_controller: ControllerChoice::Modulation,
+                    save_as_open: false,
+                    save_as_name: String::new(),
+                });
+            }
+
+            if let Some(nt) = state.editing_custom.as_mut() {
+                let mut finish_sub: Option<bool> = None;
+                let sub_closed = modern_window(
+                    ctx,
+                    &palette,
+                    egui::Id::new("merge_tracks_custom_dest_win"),
+                    "Configure Destination Track",
+                    500.0,
+                    |ui, win_w| {
+                        render_track_properties_tabs(
+                            ui,
+                            &palette,
+                            win_w,
+                            "mt_dst",
+                            track_count,
+                            true,
+                            Some(nt.lock_drum_mode),
+                            &mut nt.tab,
+                            &mut nt.draft,
+                            &mut nt.selected_preset,
+                            &mut nt.selected_controller,
+                            &mut nt.save_as_open,
+                            &mut nt.save_as_name,
+                            None,
+                            None,
+                            editor,
+                            options,
+                        );
+                        modern_footer(ui, &palette, win_w, |ui| {
+                            if modern_primary_button(ui, &palette, "OK").clicked() {
+                                finish_sub = Some(true);
+                            }
+                            if modern_secondary_button(ui, &palette, "Cancel").clicked() {
+                                finish_sub = Some(false);
+                            }
+                        });
+                    },
+                );
+                if sub_closed && finish_sub.is_none() {
+                    finish_sub = Some(false);
+                }
+                if let Some(accept) = finish_sub {
+                    if accept {
+                        state.custom_track = Some(nt.draft.clone());
+                        state.dest_mode = MergeDestMode::NewCustom;
+                    }
+                    state.editing_custom = None;
+                }
+            }
+
+            if merge_clicked {
+                let settings = MidiImportSettings::from_options(options);
+                match editor.apply_merge_tracks(
+                    &selected_sources,
+                    &state.dest_mode,
+                    state.custom_track.as_ref(),
+                    state.source_action,
+                    state.merge_fx,
+                    &settings,
+                ) {
+                    Ok((dest_idx, mapped, dropped, oob, removed_cnt, preserved_atr)) => {
+                        scroll.scroll_to_cursor = true;
+                        let mut details = vec![format!(
+                            "Merged into Track {} ({mapped} note(s) mapped).",
+                            dest_idx + 1
+                        )];
+                        if preserved_atr {
+                            details.push(
+                                "Compatible Alternate-Time Region(s) were preserved cleanly."
+                                    .to_string(),
+                            );
+                        }
+                        if dropped > 0 {
+                            details.push(format!(
+                                "{dropped} note(s) could not fit on the destination track's strings/tuning and were dropped."
+                            ));
+                            if state.source_action == MergeSourceAction::RemoveIfSuccessful {
+                                details.push(
+                                    "Because notes were dropped, the source tracks were NOT deleted. Please inspect the merged track and delete the source tracks manually if you are happy with the result."
+                                        .to_string(),
+                                );
+                            }
+                        } else if removed_cnt > 0 {
+                            details.push(format!(
+                                "Removed {removed_cnt} source track(s) after a clean zero-drop merge."
+                            ));
+                        } else {
+                            details.push("Source tracks were kept.".to_string());
+                        }
+                        next_dialog = Some(ActiveDialog::ConversionWarning {
+                            title: if dropped > 0 {
+                                "Merge Tracks Notice (Notes Dropped)".to_string()
+                            } else {
+                                "Merge Tracks Complete".to_string()
+                            },
+                            out_of_bounds_count: oob,
+                            discarded_count: dropped,
+                            details,
+                        });
+                    }
+                    Err(err) => {
+                        next_error = Some(err);
+                    }
+                }
+            } else if cancel_clicked || win_closed {
+                close = true;
+            }
+        }
         ActiveDialog::AddBars {
             num_bars,
             spaces_per_bar,
@@ -4583,7 +5061,7 @@ pub fn render_active_dialog(
                                             ("0 - 9", "Enter fret or MIDI drum key (two digits combine up to Track Highest Note)"),
                                             ("x / *", "Enter Muted String ('x') or Stop Ring ('*')"),
                                             ("Spacebar", "Clear fret, text, effects, or cleanly aligned ATR slice"),
-                                            ("⌫", "Clear fret or string effect at cursor"),
+                                            ("⌫", "Clear fret or string effect, or delete the previous character on a text row"),
                                             ("Arrows", "Move cursor by space or across strings & text rows"),
                                             ("Page Up / Page Down", "Move cursor one bar left / right (hold ⇧ to select)"),
                                             ("⌥Page Up / ⌥Page Down", "Jump to previous / next Staff Break (hold ⇧ to select)"),
@@ -4608,6 +5086,8 @@ pub fn render_active_dialog(
                                             ("⌥← / ⌥→", "Shift bar lines left / right across the song"),
                                             ("⌥⌘← / ⌥⌘→", "Shift notes and bar lines together on all tracks"),
                                             ("⌘↑ / ⌘↓", "Move note to adjacent string (keeps the pitch)"),
+                                            ("⌥↑ / ⌥↓", "Raise / lower note or selection by one fret"),
+                                            ("⌥⌘↑ / ⌥⌘↓", "Raise / lower note or selection by one octave"),
                                             ("⌘D / ⇧⌘D", "Duplicate current bar / Copy bar into next bar"),
                                             ("⌘A / ⌃L", "Track Properties / Song Info & Sections"),
                                         ],
@@ -4625,7 +5105,7 @@ pub fn render_active_dialog(
                                             ("/ / \\", "Slide Up / Slide Down"),
                                             ("~ / < / {", "Vibrato / Harmonic / Tremolo"),
                                             ("s / t / w", "Slap / Tap / Whammy Bar Bend"),
-                                            ("F / ⇧F", "Open Track Effects, then press T I V P B R M C L E to jump to a setting"),
+                                            ("F / ⇧F", "Open Track Effects, then press T I V P B R M C L E N K to jump to a setting"),
                                             ("⌃T / ⌃I / ⌃H / ⌃Q", "Open Tempo / Instrument / Volume / Controller Change"),
                                             ("⌃D / ⌃U", "Toggle Stroke Down / Stroke Up at cursor"),
                                             ("⌘⌫", "Clear Track Effects at cursor or across selection"),
@@ -4645,7 +5125,8 @@ pub fn render_active_dialog(
                                             ("⌃W", "Create Alternate-Time Region from the selection"),
                                             ("⌘I", "Time at Cursor"),
                                             ("⇧⌘T or ⌃M", "Song Tempo & Tap Tempo"),
-                                            ("↩ / ⌘↩ / ⌘.", "Play Current Track / Play All Tracks / Stop (or F5 / F6 / F8)"),
+                                            ("↩ / ⌘↩", "Play Current Track / Play All Tracks (or F5 / F6)"),
+                                            ("↩ while playing", "Stop (or ⌘. or F8)"),
                                             ("⌘K or F11", "Toggle Metronome"),
                                             ("F9", "Toggle Return to Start on Stop"),
                                             ("⌘+ / ⌘- / ⌘0", "Zoom In / Zoom Out / Reset Zoom to 100% (or ⌘-scroll or pinch)"),
@@ -4672,7 +5153,7 @@ pub fn render_active_dialog(
                                 let s_undo = if cfg!(target_os = "macos") {
                                     "Cmd+Z / Cmd+Y (Cmd+Shift+Z)"
                                 } else {
-                                    "Ctrl+Z / Ctrl+Y"
+                                    "Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z)"
                                 };
                                 let s_clr_fx = format!("{m}+Backspace");
                                 let s_spec_fx = format!("{m}+T / {m}+I / {m}+H / {m}+Q");
@@ -4681,7 +5162,8 @@ pub fn render_active_dialog(
                                 let s_rep = format!("[ / {m}+E  and  ] / {m}+R");
                                 let s_atr = format!("{m}+W / {m}+#");
                                 let s_zoom = format!("{m}++ / {m}+- / {m}+0");
-                                let s_file = format!("{m}+N / {m}+O / {m}+S / {m}+,");
+                                let s_file = format!("{m}+N / {m}+O / {m}+S / {m}+Shift+S / {m}+,");
+                                let s_tabs = format!("{m}+Tab / {m}+Shift+Tab");
 
                                 shortcut_section(
                                     ui,
@@ -4691,12 +5173,12 @@ pub fn render_active_dialog(
                                         ("0 - 9", "Enter fret or MIDI drum key (two digits combine up to Track Highest Note)"),
                                         ("x / *", "Enter Muted String ('x') or Stop Ring ('*')"),
                                         ("Spacebar", "Clear fret, text, effects, or cleanly aligned ATR slice"),
-                                        ("Backspace", "Clear fret or string effect at cursor"),
+                                        ("Backspace", "Delete previous character on top/bottom text rows (no-op on notes)"),
                                         ("Arrows", "Move cursor by space or across strings & text rows"),
                                         (s_bar.as_str(), "Move cursor one bar left / right (hold Shift to select)"),
                                         (s_sb.as_str(), "Jump to previous / next Staff Break (hold Shift to select)"),
                                         ("PgUp / PgDn", "Switch to previous / next track (hold Shift to expand selection)"),
-                                        (s_home.as_str(), "Jump to first space / last note on active track"),
+                                        (s_home.as_str(), "Jump to first space / last note on active track (hold Shift to select)"),
                                     ],
                                 );
                                 ui.add_space(8.0);
@@ -4712,6 +5194,15 @@ pub fn render_active_dialog(
                                         ("Shift+Ins / Shift+Del", "Shift bar lines right / left across the song"),
                                         (s_all_del.as_str(), "Shift notes AND bar lines right / left on All Tracks"),
                                         (s_up.as_str(), "Move note vertically to adjacent string (pitch-preserving)"),
+                                        ("Alt+Up / Alt+Down", "Increment / decrement note(s) by 1 semitone / fret"),
+                                        (
+                                            if cfg!(target_os = "macos") {
+                                                "Cmd+Alt+Up / Down"
+                                            } else {
+                                                "Ctrl+Alt+Up / Down"
+                                            },
+                                            "Transpose note(s) up / down by 1 octave (12 semitones)",
+                                        ),
                                         (s_track.as_str(), "Track Properties / Go to Bar / Title & Info / Song Tempo"),
                                         (s_undo, "Undo / Redo"),
                                     ],
@@ -4729,10 +5220,10 @@ pub fn render_active_dialog(
                                         ("/ / \\", "Slide Up / Slide Down"),
                                         ("~ / < / {", "Vibrato / Harmonic / Tremolo"),
                                         ("s / t / w", "Slap / Tap / Whammy Bar Bend"),
-                                        ("F / Shift+F", "Open Track Effects (press P/B/R/M/C/V/T/I to jump to field)"),
+                                        ("F / Shift+F", "Open Track Effects (press T/I/V/P/B/R/M/C/L/E/N/K to jump to field)"),
                                         (s_spec_fx.as_str(), "Open Tempo / Instrument / Volume / Controller Change"),
                                         (s_stroke.as_str(), "Toggle Stroke Down / Stroke Up at cursor"),
-                                        (s_clr_fx.as_str(), "Clear Track Effects at cursor or across selection"),
+                                        (s_clr_fx.as_str(), "Clear Track Effects only at cursor or across selection"),
                                         ("Right-Click Selection", "Open Fade/Slide Effect... automation or selective Clear... submenu"),
                                     ],
                                 );
@@ -4750,7 +5241,8 @@ pub fn render_active_dialog(
                                         ("F9 / F11", "Toggle Rewind After Stop / Toggle Metronome"),
                                         ("Shift+Wheel", "Scroll tracks vertically when horizontal wheel mode is active"),
                                         (s_zoom.as_str(), "Zoom In / Zoom Out / Reset Zoom to 100% (or +Wheel)"),
-                                        (s_file.as_str(), "New / Open / Save / Options"),
+                                        (s_file.as_str(), "New / Open / Save / Save As / Options"),
+                                        (s_tabs.as_str(), "Cycle open song tabs forward / backward"),
                                     ],
                                 );
                                 }
@@ -5663,10 +6155,6 @@ pub fn render_active_dialog(
                             .iter()
                             .filter(|r| r.checked && !matches!(r.dest, ImportRowDest::Nothing))
                             .count();
-                        let checked_missing_dest = state
-                            .rows
-                            .iter()
-                            .any(|r| r.checked && r.dest == ImportRowDest::Nothing);
                         let total_after = song_track_count + new_count;
 
                         ui.label(
@@ -6875,6 +7363,7 @@ fn commit_options_draft(
     draft.midi_import_try_user_tunings =
         draft.midi_import_user_tuning_mode != MidiImportUserTuningMode::Off;
 
+    draft.recent_files = options.recent_files.clone();
     let port_changed = options.preferred_midi_port != draft.preferred_midi_port;
     *options = draft.clone();
     options.save();
