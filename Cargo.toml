@@ -1,6 +1,6 @@
 [package]
 name = "rabit"
-version = "1.2.7"
+version = "1.2.8"
 edition = "2021"
 description = "Rabit — Modern native desktop guitar tablature editor & MIDI player with full TabIt (.tbt) compatibility"
 build = "build.rs"

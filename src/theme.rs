@@ -675,6 +675,10 @@ impl AppOptions {
         Self::app_data_dir().map(|d| d.join("tuning"))
     }
 
+    pub fn skills_dir() -> Option<PathBuf> {
+        Self::app_data_dir().map(|d| d.join("skills"))
+    }
+
     pub fn quantize_zoom(z: f32) -> f32 {
         let pct = (z * 100.0).round() as i32;
         let snapped = (((pct + 2) / 5) * 5).clamp(60, 220);

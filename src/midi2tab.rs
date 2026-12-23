@@ -6341,3 +6341,126 @@ pub fn merge_song_tracks(
         atr_regions_preserved: unique_atr_spans.len(),
     })
 }
+
+/// Public helper for the Skills engine: configures a track with automatic 7/8-string free-form
+/// tuning spanning `[min_note, max_note]`.
+pub fn configure_auto_freeform_for_pitches(
+    track: &mut Track,
+    min_note: u8,
+    max_note: u8,
+    use_8_strings: bool,
+) {
+    let is_plucked = is_fretted_program(track.clean_program);
+    configure_free_form_track(track, min_note, max_note, is_plucked, use_8_strings, false);
+}
+
+/// Public helper for the Skills engine: maps per-space `(midi_pitch, string_effect)` lists
+/// onto `track`'s strings/tuning/highest_note using Rabit's DP fretboard solver.
+/// Returns `(notes_per_space, effects_per_space, dropped_count, out_of_bounds_count)`.
+pub fn remap_pitch_columns_to_track(
+    track: &Track,
+    cols: &[Vec<(i32, u8)>],
+    prefer_low_frets: bool,
+    allow_overflow: bool,
+) -> (Vec<[u8; 8]>, Vec<[u8; 8]>, usize, usize) {
+    let str_count = (track.string_count as usize).clamp(1, MAX_TBT_STRINGS);
+    let strict_max = i32::from(track.highest_note).clamp(1, 99);
+    let hard_max = if allow_overflow { 99 } else { strict_max };
+    let dst_tuning = tuning_strings_for_track(track);
+
+    let mut out_notes = vec![[0u8; 8]; cols.len()];
+    let mut out_effects = vec![[0u8; 8]; cols.len()];
+    let mut dropped_count = 0usize;
+    let mut out_of_bounds_count = 0usize;
+
+    if track.is_drum {
+        for (idx, col) in cols.iter().enumerate() {
+            let mut items = col.clone();
+            items.sort_by_key(|&(p, _)| p);
+            if items.len() > str_count {
+                dropped_count += items.len() - str_count;
+            }
+            for &(pitch, eff) in items.iter().take(str_count) {
+                let mut placed = false;
+                for s in 0..str_count {
+                    if out_notes[idx][s] == 0 {
+                        let fret = pitch - dst_tuning[s].open_note;
+                        if (0..=hard_max).contains(&fret) {
+                            if fret > strict_max {
+                                out_of_bounds_count += 1;
+                            }
+                            out_notes[idx][s] = 0x80 | (fret as u8);
+                            out_effects[idx][s] = eff;
+                            placed = true;
+                            break;
+                        }
+                    }
+                }
+                if !placed {
+                    dropped_count += 1;
+                }
+            }
+        }
+        return (out_notes, out_effects, dropped_count, out_of_bounds_count);
+    }
+
+    let pitch_vecs: Vec<Vec<i32>> = cols
+        .iter()
+        .map(|col| {
+            let mut v: Vec<i32> = col.iter().map(|&(p, _)| p).collect();
+            v.sort_unstable();
+            v.dedup();
+            v
+        })
+        .collect();
+    let non_empty_indices: Vec<usize> = pitch_vecs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, v)| if v.is_empty() { None } else { Some(i) })
+        .collect();
+    let non_empty_slices: Vec<&[i32]> = non_empty_indices
+        .iter()
+        .map(|&i| pitch_vecs[i].as_slice())
+        .collect();
+
+    let target_fret = if prefer_low_frets { 0 } else { 5 };
+    let placements = arrange_playable_sequence_flexible(
+        &non_empty_slices,
+        &dst_tuning,
+        strict_max,
+        hard_max,
+        target_fret,
+    );
+    let mut col_placement: HashMap<usize, &ShapeCandidate> = HashMap::new();
+    for (pi, &col_i) in non_empty_indices.iter().enumerate() {
+        col_placement.insert(col_i, &placements[pi]);
+    }
+
+    for (idx, col) in cols.iter().enumerate() {
+        let distinct_count = pitch_vecs[idx].len();
+        if let Some(cand) = col_placement.get(&idx) {
+            dropped_count += distinct_count.saturating_sub(cand.assigned);
+            let mut used_src = vec![false; col.len()];
+            for (&dst_ls, &fret) in &cand.chosen {
+                if dst_ls < str_count && (0..=hard_max).contains(&fret) {
+                    if fret > strict_max {
+                        out_of_bounds_count += 1;
+                    }
+                    out_notes[idx][dst_ls] = 0x80 | (fret as u8);
+                    let sounding = dst_tuning[dst_ls].open_note + fret;
+                    if let Some(si) = col
+                        .iter()
+                        .enumerate()
+                        .find(|(i, &(p, _))| !used_src[*i] && p == sounding)
+                        .map(|(i, _)| i)
+                    {
+                        used_src[si] = true;
+                        out_effects[idx][dst_ls] = col[si].1;
+                    }
+                }
+            }
+        }
+    }
+
+    (out_notes, out_effects, dropped_count, out_of_bounds_count)
+}

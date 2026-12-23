@@ -58,11 +58,13 @@ pub enum MenuCmd {
     CopyBarIntoNext,
     FadeSlide,
     ChordScaleHelper,
+    Skills,
     GoToBar,
     TitleComments,
     Tempo,
     AddBars,
     RecreateBarLines,
+    RemoveUnusedBars,
     ToggleBarLine,
     ToggleStaffBreak,
     ToggleOpenRepeat,
@@ -380,6 +382,7 @@ pub fn app_menus() -> Vec<TopMenu> {
                 Item(C::CopyBarIntoNext, "Copy Bar Into Next Bar", Some("Cmd+Shift+D")),
                 Item(C::FadeSlide, "Fade/Slide Effect…", None),
                 Item(C::ChordScaleHelper, "Chord / Scale Helper…", None),
+                Item(C::Skills, "Skills…", None),
                 Sep,
                 Item(C::GoToBar, "Go to Bar…", Some("Cmd+G")),
             ],
@@ -438,6 +441,7 @@ pub fn app_menus() -> Vec<TopMenu> {
                 Sep,
                 Item(C::AddBars, "Add Bars…", None),
                 Item(C::RecreateBarLines, "Recreate Bar Lines…", None),
+                Item(C::RemoveUnusedBars, "Remove Unused Bars…", None),
                 Sep,
                 Item(C::TimeAtCursor, "Time at Cursor…", Some("Cmd+I")),
             ],
@@ -794,7 +798,7 @@ mod tests {
 use super::{default_midi_export_name, RabitApp};
 use crate::tbt::export_ascii_text;
 use crate::model::{MUTED_STRING, STOPPED_STRING};
-use crate::ui::dialogs::{ActiveDialog, HelperTab, OptionsTab};
+use crate::ui::dialogs::{ActiveDialog, HelperTab, OptionsTab, SkillsDialogState};
 
 impl RabitApp {
     pub(super) fn menu_state(&self) -> MenuState {
@@ -1040,6 +1044,14 @@ impl RabitApp {
             C::AddTrack => self.open_add_track_dialog(),
             C::MoveTracks => self.dialog = ActiveDialog::MoveTracks,
             C::MergeTracks => self.open_merge_tracks_dialog(),
+            C::Skills => {
+                let has_sel = self.current_editor().selection.is_some();
+                self.dialog = ActiveDialog::Skills(SkillsDialogState::open(has_sel));
+            }
+            C::RemoveUnusedBars => {
+                let (bar_count, _) = self.current_editor().count_unused_bars_after_cursor();
+                self.dialog = ActiveDialog::ConfirmRemoveUnusedBars { bar_count };
+            }
             C::PlayAll => self.start_play(false),
             C::PlayTrack => self.start_play(true),
             C::Stop => self.stop_playback_now(true),

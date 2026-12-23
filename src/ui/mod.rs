@@ -26,7 +26,7 @@ use canvas::{render_tab_canvas, CanvasAction, CanvasScrollState};
 use dialogs::{
     apply_theme_to_egui, match_tuning_preset_name, render_active_dialog, ActiveDialog, AtrMode,
     ControllerChoice, DialogAction, HelperTab, ImportMidiRow, ImportMidiState, ImportRowDest,
-    OptionsTab, TrackEffectFocus, TrackPropTab, TuningNoteUpdateMode,
+    OptionsTab, SkillsDialogState, TrackEffectFocus, TrackPropTab, TuningNoteUpdateMode,
 };
 use egui::{
     Align, Align2, Color32, Context, CornerRadius, Event, FontId, Key, Layout, Pos2, Rect, Sense,
@@ -2363,6 +2363,11 @@ impl RabitApp {
                 };
                 ui.close_menu();
             }
+            if ui.button("Skills...").clicked() {
+                let has_sel = self.current_editor().selection.is_some();
+                self.dialog = ActiveDialog::Skills(SkillsDialogState::open(has_sel));
+                ui.close_menu();
+            }
             ui.separator();
             if ui.button(format!("Go to Bar... ({mod_key}+G)")).clicked() {
                 self.dialog = ActiveDialog::GoToBar { bar: 1 };
@@ -2395,6 +2400,11 @@ impl RabitApp {
             }
             if ui.button("Recreate Bar Lines...").clicked() {
                 self.dialog = ActiveDialog::RecreateBarLines { spaces_per_bar: 16 };
+                ui.close_menu();
+            }
+            if ui.button("Remove Unused Bars...").clicked() {
+                let (bar_count, _) = self.current_editor().count_unused_bars_after_cursor();
+                self.dialog = ActiveDialog::ConfirmRemoveUnusedBars { bar_count };
                 ui.close_menu();
             }
             let can_rm_atr = self.current_editor().can_remove_atr();

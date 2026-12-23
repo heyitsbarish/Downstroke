@@ -523,7 +523,8 @@ impl EditorState {
             None
         };
 
-        let next_fret = if self.digit_session == Some(cell_key) {
+        let in_digit_session = self.digit_session == Some(cell_key);
+        let next_fret = if in_digit_session {
             if let Some(prev) = existing_fret {
                 if prev > 0 && prev < 10 {
                     let combined = prev * 10 + digit;
@@ -549,7 +550,9 @@ impl EditorState {
             return false;
         }
 
-        self.push_undo();
+        if !in_digit_session {
+            self.push_undo();
+        }
         self.song.tracks[self.cursor.track_idx].spaces[self.cursor.space_idx].notes[logical] =
             0x80 + next_fret;
         self.digit_session = Some(cell_key);
@@ -2583,6 +2586,31 @@ impl EditorState {
         }
     }
 
+    pub fn next_uid(&self) -> u64 {
+        self.next_uid
+    }
+
+    pub fn apply_skill_song(&mut self, new_song: Song, tracks_created: usize) {
+        let first_new_track = if tracks_created > 0 {
+            Some(self.song.tracks.len())
+        } else {
+            None
+        };
+        self.push_undo();
+        self.song = new_song;
+        self.next_uid = self
+            .next_uid
+            .max(self.song.tracks.iter().map(|t| t.uid).max().unwrap_or(0) + 1)
+            .saturating_add(tracks_created as u64);
+        self.digit_session = None;
+        if let Some(ti) = first_new_track {
+            self.cursor.track_idx = ti.min(self.song.tracks.len().saturating_sub(1));
+            self.selection = None;
+            self.selection_anchor = None;
+        }
+        self.clamp_cursor();
+    }
+
     pub fn add_bars(&mut self, num_bars: usize, spaces_per_bar: usize, at_end: bool) {
         let bars_n = num_bars.clamp(1, 128);
         let spb = spaces_per_bar.clamp(4, 64);
@@ -2643,6 +2671,152 @@ impl EditorState {
             .bar_lines
             .entry(self.song.plain_space_count)
             .or_default();
+    }
+
+    fn trailing_unused_crop_after_cursor(&self) -> (usize, usize, usize) {
+        let total_plain = self.song.plain_space_count;
+        if total_plain == 0 {
+            return (0, total_plain, 0);
+        }
+        let (_, cur_bar_end) = self.current_bar_plain_bounds();
+        let mut starts = self.song.sorted_bar_starts();
+        if starts.first().copied() != Some(0) {
+            starts.insert(0, 0);
+        }
+
+        let track_bounds: Vec<Vec<(i128, i128)>> = self
+            .song
+            .tracks
+            .iter()
+            .map(|tr| exact_plain_boundaries(&tr.spaces))
+            .collect();
+
+        let mut bars_to_remove = 0usize;
+        let mut crop_start = total_plain;
+
+        for i in (0..starts.len()).rev() {
+            let b_start = starts[i];
+            let b_end = starts.get(i + 1).copied().unwrap_or(total_plain);
+            if b_end <= b_start || b_start < cur_bar_end {
+                break;
+            }
+            if self
+                .song
+                .sections
+                .iter()
+                .any(|sec| sec.space >= b_start && sec.space < b_end)
+            {
+                break;
+            }
+            if self
+                .song
+                .bar_lines
+                .get(&b_start)
+                .is_some_and(|bl| bl.is_open_repeat || bl.is_double_bar)
+            {
+                break;
+            }
+            if self
+                .song
+                .bar_lines
+                .get(&b_end)
+                .is_some_and(|bl| bl.is_close_repeat)
+            {
+                break;
+            }
+
+            let mut used = false;
+            for (ti, tr) in self.song.tracks.iter().enumerate() {
+                if tr.ext_cc7.range(b_start..b_end).next().is_some()
+                    || tr.ext_cc11.range(b_start..b_end).next().is_some()
+                    || tr.ext_titles.range(b_start..b_end).next().is_some()
+                    || tr.ext_colors.range(b_start..b_end).next().is_some()
+                {
+                    used = true;
+                    break;
+                }
+                let bounds = &track_bounds[ti];
+                let s0 = bounds.iter().position(|&(n, d)| d == 1 && n == b_start as i128);
+                let s1 = bounds.iter().position(|&(n, d)| d == 1 && n == b_end as i128);
+                let (Some(s0), Some(s1)) = (s0, s1) else {
+                    used = true;
+                    break;
+                };
+                if s1 <= s0 || s1 > tr.spaces.len() {
+                    used = true;
+                    break;
+                }
+                if tr.track_effects.range(s0..s1).next().is_some() {
+                    used = true;
+                    break;
+                }
+                for sp in &tr.spaces[s0..s1] {
+                    if sp.atr.is_some_and(|a| !a.is_normal())
+                        || sp.notes.iter().any(|&n| n != 0)
+                        || sp.effects.iter().any(|&e| e != 0)
+                        || sp.top_text.is_some()
+                        || sp.bottom_text.is_some()
+                    {
+                        used = true;
+                        break;
+                    }
+                }
+                if used {
+                    break;
+                }
+            }
+
+            if used {
+                break;
+            }
+            crop_start = b_start;
+            bars_to_remove += 1;
+        }
+
+        (
+            bars_to_remove,
+            crop_start,
+            total_plain.saturating_sub(crop_start),
+        )
+    }
+
+    pub fn count_unused_bars_after_cursor(&self) -> (usize, usize) {
+        let (bars, _, spaces) = self.trailing_unused_crop_after_cursor();
+        (bars, spaces)
+    }
+
+    pub fn remove_unused_bars_after_cursor(&mut self) -> (usize, usize) {
+        let (bars_removed, crop_start, spaces_removed) =
+            self.trailing_unused_crop_after_cursor();
+        if bars_removed == 0 {
+            self.status_notice = Some("No unused trailing bars after cursor position.".to_string());
+            return (0, 0);
+        }
+
+        self.push_undo();
+        self.song.sections.retain(|sec| sec.space < crop_start);
+        self.song.bar_lines.retain(|&pos, _| pos <= crop_start);
+        self.song.bar_lines.entry(crop_start).or_default();
+        self.song.plain_space_count = crop_start;
+
+        for tr in &mut self.song.tracks {
+            let cut_sp = tr.plain_to_track_space(crop_start).min(tr.spaces.len());
+            tr.spaces.truncate(cut_sp);
+            tr.track_effects.retain(|&sp, _| sp < cut_sp);
+            tr.ext_cc7.retain(|&p, _| p < crop_start);
+            tr.ext_cc11.retain(|&p, _| p < crop_start);
+            tr.ext_titles.retain(|&p, _| p < crop_start);
+            tr.ext_colors.retain(|&p, _| p < crop_start);
+        }
+
+        self.selection = None;
+        self.selection_anchor = None;
+        self.digit_session = None;
+        self.clamp_cursor();
+        self.status_notice = Some(format!(
+            "Removed {bars_removed} unused bar(s) ({spaces_removed} space(s))."
+        ));
+        (bars_removed, spaces_removed)
     }
 
     pub fn add_or_update_track_effect(&mut self, fx: TrackEffectChange) {

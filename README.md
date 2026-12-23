@@ -28,6 +28,7 @@ It is maintained independently by Barish Rocco Madanoglu, and picks up new featu
 - **Full TabIt (`.tbt`) compatibility** - Reads and writes files that still open in the original TabIt.
 - **MIDI import** - Turn a MIDI file into a new song, or add chosen tracks to the song you have open. It works out playable strings and frets for you, keeps hand movement and ringing strings in mind, can merge duplicate tracks and drums, adds soft notes and triplets where they fit, and tells you if a note had to be dropped.
 - **Merge tracks** - Combine two or more tracks into one, such as the left and right hands of a piano part. It works out playable strings and frets the same way MIDI import does.
+- **Skills** - Run ready-made changes on a selection, a track or the whole song: fit notes to a range, snap to a scale, pull out the melody or bassline, thin out chords and more. You can add your own as small JSON files.
 - **Quick note changes** - Raise or lower a note or a whole selection by one fret or one octave.
 - **Up to 8 strings** - Tracks can have 8 strings, and still open, play and save in TabIt.
 - **Smart copy and paste** - Paste between tracks with different tunings or string counts and keep the same pitches.
@@ -93,6 +94,7 @@ More detail for developers is in [`macos/README.md`](macos/README.md). The [user
 - `options.json` - editor, playback and MIDI preferences
 - `themes/` - one file per colour theme
 - `tuning/` - your saved tunings
+- `skills/` - your own skills
 
 ## Credits
 

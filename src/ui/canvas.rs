@@ -43,6 +43,7 @@ pub struct CanvasScrollState {
     pub context_header_btn: Option<HeaderBtnContext>,
     pub wheel_accum_y: f32,
     pub suppress_wheel_tail: bool,
+    pub drag_selecting: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2101,13 +2102,28 @@ pub fn render_tab_canvas(
         });
 
         // 6. Grid Mouse Interaction (Click, Shift+Click, Drag Selection — double-click removed)
+        if !ui.input(|i| i.pointer.primary_down()) {
+            scroll.drag_selecting = false;
+        }
+        let is_in_window_resize_border = |pos: Pos2| -> bool {
+            if ui.input(|i| i.viewport().maximized.unwrap_or(false)) {
+                return false;
+            }
+            let screen = ui.ctx().screen_rect();
+            let edge = 6.0_f32;
+            pos.x <= screen.left() + edge
+                || pos.x >= screen.right() - edge
+                || pos.y <= screen.top() + edge
+                || pos.y >= screen.bottom() - edge
+        };
         if !clicked_header_btn {
             if response.drag_started_by(egui::PointerButton::Primary) {
+                scroll.drag_selecting = false;
                 let start_pos = ui
                     .input(|i| i.pointer.press_origin())
                     .or_else(|| response.interact_pointer_pos());
                 if let Some(pos) = start_pos {
-                    if pos.y > ruler_rect.bottom() {
+                    if !is_in_window_resize_border(pos) && pos.y > ruler_rect.bottom() {
                         if let Some((ti, sp, vs)) = hit_test_grid(
                             pos,
                             &editor.song,
@@ -2120,6 +2136,7 @@ pub fn render_tab_canvas(
                         ) {
                             if vs >= -1 {
                                 editor.begin_drag_selection(ti, sp, vs);
+                                scroll.drag_selecting = true;
                                 if let Some(cur_pos) = response.interact_pointer_pos() {
                                     if let Some((cur_sp, cross_track)) = hit_test_drag(
                                         cur_pos,
@@ -2136,11 +2153,56 @@ pub fn render_tab_canvas(
                         }
                     }
                 }
-            } else if response.dragged_by(egui::PointerButton::Primary) {
-                if let Some(pos) = response.interact_pointer_pos() {
+            } else if response.dragged_by(egui::PointerButton::Primary) && scroll.drag_selecting {
+                let drag_pos = ui
+                    .input(|i| i.pointer.latest_pos())
+                    .or_else(|| response.interact_pointer_pos());
+                if let Some(pos) = drag_pos {
                     if let Some((anchor_tr, _)) = editor.selection_anchor {
+                        let vis_left = gutter_rect.right();
+                        let vis_right = clip.right();
+                        let vis_top = ruler_rect.bottom();
+                        let vis_bottom = clip.bottom();
+                        let edge_margin = (36.0 * zoom).clamp(24.0, 56.0);
+                        let dt = ui.input(|i| i.stable_dt).clamp(0.001, 0.05);
+
+                        let max_scroll_x = (total_w - clip.width()).max(0.0);
+                        let max_scroll_y = (total_h - clip.height()).max(0.0);
+                        let scroll_y = (clip.top() - origin.y).max(0.0);
+
+                        let mut dx = 0.0_f32;
+                        if pos.x > vis_right - edge_margin && scroll_x < max_scroll_x {
+                            let over = (pos.x - (vis_right - edge_margin)).max(0.0);
+                            dx = (160.0 + over * 10.0).min(1800.0) * dt;
+                        } else if pos.x < vis_left + edge_margin && scroll_x > 0.0 {
+                            let over = ((vis_left + edge_margin) - pos.x).max(0.0);
+                            dx = -(160.0 + over * 10.0).min(1800.0) * dt;
+                        }
+
+                        let mut dy = 0.0_f32;
+                        if pos.y > vis_bottom - edge_margin && scroll_y < max_scroll_y {
+                            let over = (pos.y - (vis_bottom - edge_margin)).max(0.0);
+                            dy = (140.0 + over * 8.0).min(1200.0) * dt;
+                        } else if pos.y < vis_top + edge_margin && scroll_y > 0.0 {
+                            let over = ((vis_top + edge_margin) - pos.y).max(0.0);
+                            dy = -(140.0 + over * 8.0).min(1200.0) * dt;
+                        }
+
+                        if dx != 0.0 {
+                            scroll.pending_scroll_x =
+                                Some((scroll_x + dx).clamp(0.0, max_scroll_x));
+                        }
+                        if dy != 0.0 {
+                            scroll.pending_scroll_y =
+                                Some((scroll_y + dy).clamp(0.0, max_scroll_y));
+                        }
+                        if dx != 0.0 || dy != 0.0 {
+                            ui.ctx().request_repaint();
+                        }
+
+                        let eff_pos = Pos2::new(pos.x.clamp(vis_left, vis_right), pos.y);
                         if let Some((sp, cross_track)) = hit_test_drag(
-                            pos,
+                            eff_pos,
                             anchor_tr,
                             &layouts,
                             origin,
@@ -2152,8 +2214,13 @@ pub fn render_tab_canvas(
                     }
                 }
             } else if response.clicked() {
+                scroll.drag_selecting = false;
+                let press_pos = ui
+                    .input(|i| i.pointer.press_origin())
+                    .or_else(|| response.interact_pointer_pos());
                 if let Some(pos) = response.interact_pointer_pos() {
-                    if pos.y > ruler_rect.bottom() {
+                    let from_resize_border = press_pos.is_some_and(is_in_window_resize_border);
+                    if !from_resize_border && pos.y > ruler_rect.bottom() {
                         let shift = ui.input(|i| i.modifiers.shift);
                         if let Some((ti, sp, vs)) = hit_test_grid(
                             pos,
@@ -2352,14 +2419,11 @@ fn hit_test_drag(
     grid_origin_x: f32,
     gutter_right: f32,
 ) -> Option<(usize, bool)> {
-    if pos.x < gutter_right {
-        return None;
-    }
     let anchor_tl = layouts.get(anchor_track)?;
     if anchor_tl.expand_t <= 0.5 || anchor_tl.spaces.is_empty() {
         return None;
     }
-    let rel_x = (pos.x - grid_origin_x).max(0.0);
+    let rel_x = (pos.x.max(gutter_right) - grid_origin_x).max(0.0);
     let rel_y = pos.y - origin.y;
     let sp = anchor_tl
         .spaces

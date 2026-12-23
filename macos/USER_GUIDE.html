@@ -515,6 +515,7 @@
       <li><a class="nav-link" href="#editing-tabs">3. Writing &amp; Editing Tabs</a></li>
       <li><a class="nav-link nav-sub" href="#selections-shifting">Selections &amp; Shifting</a></li>
       <li><a class="nav-link nav-sub" href="#chord-scale-helper">Chord &amp; Scale Helper</a></li>
+      <li><a class="nav-link nav-sub" href="#skills-system">Skills</a></li>
       <li><a class="nav-link" href="#bars-atr">4. Bars, Repeats &amp; ATRs</a></li>
       <li><a class="nav-link nav-sub" href="#atr-guide">Alternate-Time Regions</a></li>
       <li><a class="nav-link" href="#effects-automation">5. Effects &amp; Automation</a></li>
@@ -668,6 +669,48 @@
       <p>
         Open <strong>Edit &rarr; Insert Chord / Scale Helper...</strong> to insert movable chord shapes (<em>Major</em>, <em>Minor</em>, <em>Power (5)</em>, <em>Major 7</em>, <em>Minor 7</em>, <em>Dominant 7</em>, <em>Sus2</em>, <em>Sus4</em>, <em>Add9</em>) or stepped scale runs (<em>Major</em>, <em>Natural Minor</em>, <em>Minor/Major Pentatonic</em>, <em>Blues</em>, <em>Dorian</em>, <em>Mixolydian</em>, <em>Harmonic Minor</em>) starting from your cursor position and chosen root fret.
       </p>
+
+      <h3 id="skills-system">Skills &amp; Batch Transformations (<strong>Edit &rarr; Skills...</strong>)</h3>
+      <p>
+        <strong>Skills</strong> are reusable, multi-step song and track transformations powered by declarative JSON pipelines.
+        Open <strong>Edit &rarr; Skills...</strong> to browse built-in presets or your own custom <code>.json</code> skills, pick a target scope (<strong>Selection</strong>, <strong>Active Track</strong>, or <strong>All Tracks</strong>), tweak parameters, run a non-destructive <strong>Preview</strong>, and apply changes as a single <strong>Undo</strong> step.
+      </p>
+      <table>
+        <thead>
+          <tr><th>Category</th><th>Included Built-In Skills</th><th>What They Do</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Game &amp; Range</strong></td>
+            <td><em>Compress to Pitch Range</em></td>
+            <td>Octave-folds or clamps notes into a strict min/max pitch window (default <code>C3</code>–<code>C6</code> for game music systems) with configurable duplicate handling and automatic fret remapping.</td>
+          </tr>
+          <tr>
+            <td><strong>Key &amp; Scale</strong></td>
+            <td><em>Snap to Scale / Key</em></td>
+            <td>Conforms chromatic or out-of-key notes to a chosen root &amp; scale (Major, Natural/Harmonic/Melodic Minor, Pentatonics, Blues, Dorian, Mixolydian, etc.) using nearest-step snap.</td>
+          </tr>
+          <tr>
+            <td><strong>Arrangement</strong></td>
+            <td><em>Limit Chord Polyphony</em>, <em>Monophonic Lead</em>, <em>Extract Melody / Bassline (New Track)</em>, <em>Convert to Power Chords</em>, <em>Simplify Chords to Triads</em>, <em>Octave Doubler</em></td>
+            <td>Reduce dense chords to playable voice counts, extract highest melody or lowest bass lines onto dedicated new tracks, turn voicings into rock 5th power chords or 3-note triads, or reinforce lines by adding octave doubles.</td>
+          </tr>
+          <tr>
+            <td><strong>Fingering &amp; Tuning</strong></td>
+            <td><em>Re-string / Re-tune Track</em>, <em>Prefer Lower / Open Frets</em></td>
+            <td>Switch a track between 6/7/8-string Guitar, Bass, Banjo Open G, or Auto Free-Form tunings—or re-optimize existing notes toward lower open-position frets—using the fretboard solver.</td>
+          </tr>
+          <tr>
+            <td><strong>Cleanup &amp; Dynamics</strong></td>
+            <td><em>Strip Articulations &amp; FX</em>, <em>Dynamic Beat Accent Pattern</em>, <em>Clean Up Duplicates &amp; Stops</em>, <em>Drum / Pitch Remapper</em></td>
+            <td>Bulk-clear string effects, muted/stop markers, or Track Effects; apply accented/soft dynamic patterns across beats; remove redundant duplicate pitches or misplaced stops; or remap specific drum/MIDI notes.</td>
+          </tr>
+        </tbody>
+      </table>
+      <p>
+        <strong>Creating Custom Skills:</strong> Click <strong>Export JSON</strong> on any skill to save a template into <code>~/Library/Application Support/Downstroke/skills/</code> (click <strong>Open Skills Folder</strong> to browse and <strong>Refresh</strong> after editing).
+        Skills use the same JSON format as Rabit, so files work in both apps, and <a href="https://github.com/Roph/Rabit/wiki/Rabit-Skills">Rabit's wiki</a> has full documentation. They have typed <code>params</code> (<code>note</code>, <code>int</code>, <code>bool</code>, <code>choice</code>) referenced directly via <code>$param</code> placeholders inside <code>steps</code> (such as <code>fold_range</code>, <code>transpose</code>, <code>snap_scale</code>, <code>keep_voices</code>, <code>convert_power_chord</code>, <code>simplify_triad</code>, <code>octave_double</code>, <code>dedupe_pitches</code>, <code>pitch_map</code>, <code>strip_fx</code>, <code>cleanup_stops</code>, <code>accent_pattern</code>, <code>set_tuning</code>, and <code>remap_to_track</code>).
+      </p>
     </section>
 
     <!-- SECTION 4 -->
@@ -679,7 +722,7 @@
         <li><strong>Bar Lines (<kbd>|</kbd>):</strong> Toggles a standard bar divider at the cursor's plain-time position.</li>
         <li><strong>Double Bar / Staff Break (<kbd>&#8984;</kbd>+<kbd>B</kbd> or <kbd>&#8963;</kbd>+<kbd>K</kbd>):</strong> Toggles a double bar line / staff break marker.</li>
         <li><strong>Repeats (<kbd>[</kbd> and <kbd>]</kbd>):</strong> <kbd>[</kbd> places an Open Repeat at the start of the bar the cursor is in, and <kbd>]</kbd> sets a Close Repeat at its end with a jump-back count (<code>1</code>–<code>99</code>, where <code>1</code> jumps back once to play the section twice). Press the same key again to remove it; <strong>Create</strong> shows a tick next to a repeat that is already there. To put a repeat somewhere else, add a bar line there first, just like TabIt.</li>
-        <li><strong>Add Bars &amp; Recreate Bar Lines:</strong> Use the <strong>Song</strong> menu to append/insert uniform bars or strip and rebuild regular bar spacing across the song.</li>
+        <li><strong>Add Bars, Recreate Bar Lines &amp; Remove Unused Bars:</strong> Use the <strong>Song</strong> menu to append/insert uniform bars, strip and rebuild regular bar spacing, or remove the empty bars at the end of the song. <strong>Remove Unused Bars...</strong> asks first, and stops at the cursor's bar or at any bar with notes, effects, text, sections or repeats.</li>
         <li><strong>Time at Cursor (<kbd>&#8984;</kbd>+<kbd>I</kbd>):</strong> Displays exact song timestamp at the cursor and total song duration in <code>MM:SS.cc</code>, reflecting whether repeats are enabled or ignored (plus a side-by-side comparison).</li>
       </ul>
 
@@ -916,6 +959,7 @@
             <li><code>options.json</code> — Global preferences and recent files (set <code>"debug": true</code> to write detailed <code>.tbt</code> parse/save reports to <code>~/Library/Application Support/Downstroke/debug/</code>).</li>
             <li><code>themes/*.json</code> — Portable theme files you can drop in or share directly.</li>
             <li><code>tuning/*.json</code> — Saved custom tuning presets and defaults per instrument type.</li>
+            <li><code>skills/*.json</code> — Your own skills, shown alongside the built-in ones in <strong>Edit &rarr; Skills...</strong>.</li>
           </ul>
         </li>
       </ul>
