@@ -1,11 +1,14 @@
 //! Delay track effect: echoes played as real MIDI notes, so they work with the built-in
 //! synth, external MIDI devices and exported MIDI files alike.
 //!
+//! A repeat replays the original's pitch bends and other controller changes one delay later.
+//! Those act on a whole channel, so on tracks that bend, each repeat needs its own channel.
+//!
 //! Echoes get MIDI channels of their own where any are free. That lets them ring over the
 //! track's next note (a note-off silences every copy of that pitch on its channel) and be
 //! panned separately for ping pong.
 
-use crate::model::Song;
+use crate::model::{track_fx, Song, Track};
 use serde_json::Value;
 
 /// Note lengths offered for the delay time: (stored key, label, length in 16th-note spaces).
@@ -101,23 +104,44 @@ impl DelayFx {
         }
     }
 
-    pub fn repeats(&self, velocity: u8, bpm: f64, ticks_per_space: f64, channels: usize) -> Vec<Repeat> {
-        let step = (self.spaces(bpm) * ticks_per_space).max(1.0);
+    /// Ticks from a note to its `nth` repeat (counting from 1).
+    pub fn offset(&self, nth: usize, bpm: f64, ticks_per_space: f64) -> i64 {
+        (nth as f64 * (self.spaces(bpm) * ticks_per_space).max(1.0)).round() as i64
+    }
+
+    /// Repeats of a note. `separate` puts each on its own channel and leaves out the
+    /// quietest ones when channels run out, since they would sound out of tune.
+    pub fn repeats(
+        &self,
+        velocity: u8,
+        bpm: f64,
+        ticks_per_space: f64,
+        channels: usize,
+        separate: bool,
+    ) -> Vec<Repeat> {
+        let limit = if separate && channels > 0 { channels } else { MAX_REPEATS };
         self.levels()
             .into_iter()
+            .take(limit)
             .enumerate()
             .map(|(i, level)| Repeat {
-                offset: ((i + 1) as f64 * step).round() as i64,
+                offset: self.offset(i + 1, bpm, ticks_per_space),
                 // Synths play velocity on a square-law curve, so half volume is ~71% velocity.
                 velocity: ((f64::from(velocity) * level.sqrt()).round() as u8).clamp(1, 127),
-                slot: if self.ping_pong && channels > 1 { i % 2 } else { 0 },
+                slot: if separate && channels > 0 {
+                    i
+                } else if self.ping_pong && channels > 1 {
+                    i % 2
+                } else {
+                    0
+                },
             })
             .collect()
     }
 
     /// Pan for an echo channel: hard left/right for ping pong, otherwise the track's own.
     pub fn pan_for(&self, slot: usize, channels: usize, track_pan: u8) -> u8 {
-        match (self.ping_pong && channels > 1, slot) {
+        match (self.ping_pong && channels > 1, slot % 2) {
             (true, 0) => 0,
             (true, _) => 127,
             _ => track_pan,
@@ -172,21 +196,42 @@ impl DelayFx {
     }
 }
 
-/// Free MIDI channels for each track's echoes: one per delayed track, plus a second for
-/// ping pong if any are left. Empty means the echoes share the track's own channel.
+/// Whether the track changes pitch bend, so its repeats can't share a channel.
+pub fn needs_separate_channels(tr: &Track) -> bool {
+    tr.track_effects.values().flatten().any(|e| e.id == track_fx::PITCH_BEND)
+}
+
+/// Free MIDI channels for each track's echoes, shared out one at a time: every delayed
+/// track gets one, then a second for ping pong or one per repeat on tracks that bend.
+/// Empty means the echoes share the track's own channel.
 pub fn echo_channels(song: &Song, channel_map: &[u8]) -> Vec<Vec<u8>> {
-    let mut free: Vec<u8> = (0..16u8).filter(|c| *c != 9 && !channel_map.contains(c)).collect();
-    let mut out = vec![Vec::new(); song.tracks.len()];
-    for ping_pong_pass in [false, true] {
-        for (ti, tr) in song.tracks.iter().enumerate() {
-            let wants = tr
-                .ext_delay
-                .values()
-                .any(|d| d.is_on() && (!ping_pong_pass || d.ping_pong));
+    let mut free = (0..16u8).filter(|c| *c != 9 && !channel_map.contains(c));
+    let wanted: Vec<usize> = song
+        .tracks
+        .iter()
+        .enumerate()
+        .map(|(ti, tr)| {
             // Drums only sound on channel 10, so their echoes stay there.
-            let has_first = !ping_pong_pass || !out[ti].is_empty();
-            if wants && has_first && channel_map.get(ti) != Some(&9) && !free.is_empty() {
-                out[ti].push(free.remove(0));
+            if channel_map.get(ti) == Some(&9) {
+                return 0;
+            }
+            let separate = needs_separate_channels(tr);
+            tr.ext_delay
+                .values()
+                .map(|d| match d.levels().len() {
+                    0 => 0,
+                    n if separate => n,
+                    n => n.min(if d.ping_pong { 2 } else { 1 }),
+                })
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let mut out = vec![Vec::new(); song.tracks.len()];
+    for round in 0..wanted.iter().copied().max().unwrap_or(0) {
+        for (ti, &want) in wanted.iter().enumerate() {
+            if want > round {
+                out[ti].extend(free.next());
             }
         }
     }
@@ -215,7 +260,7 @@ mod tests {
 
     #[test]
     fn timing_and_velocity() {
-        let r = fx(40, 50).repeats(100, 120.0, 48.0, 1);
+        let r = fx(40, 50).repeats(100, 120.0, 48.0, 1, false);
         assert_eq!((r[0].offset, r[0].velocity), (144, 71)); // dotted eighth, half volume
         assert_eq!(r[1].offset, 288);
         // 500 ms at 120 bpm is a quarter note.
@@ -304,39 +349,119 @@ mod tests {
         assert_eq!(Smf::parse(&bytes).unwrap().tracks.len(), 2);
     }
 
+    /// Two notes: the first bends up while its repeats are still sounding.
+    fn song_with_bend() -> Song {
+        let mut song = song_with_delay(false);
+        let tr = &mut song.tracks[0];
+        tr.spaces[2].notes[0] = 0;
+        tr.spaces[8].notes[0] = crate::model::STOPPED_STRING;
+        for (sp, cents) in [(0, 0i16), (2, 200), (8, 0)] {
+            tr.track_effects.insert(
+                sp,
+                vec![crate::model::TrackEffectChange { id: track_fx::PITCH_BEND, value: cents as u16 }],
+            );
+        }
+        song
+    }
+
+    #[test]
+    fn bends_get_a_channel_per_repeat() {
+        let song = song_with_bend();
+        let levels = song.tracks[0].ext_delay[&0].levels().len();
+        let map = song.compute_midi_channel_map();
+        assert_eq!(echo_channels(&song, &map)[0].len(), levels);
+        // Short on channels: fewer repeats rather than out-of-tune ones.
+        let r = song.tracks[0].ext_delay[&0].repeats(100, 240.0, 48.0, 2, true);
+        assert_eq!(r.iter().map(|r| r.slot).collect::<Vec<_>>(), [0, 1]);
+    }
+
+    #[test]
+    fn exported_repeats_bend_one_delay_later() {
+        use midly::{MidiMessage, Smf, TrackEventKind};
+        let bytes = crate::tbt::export_midi_bytes(&song_with_bend(), &[0], false, false, false, None);
+        let smf = Smf::parse(&bytes).unwrap();
+        let bends = |track: usize, ch: u8| {
+            let mut tick = 0u32;
+            let mut out = Vec::new();
+            for ev in &smf.tracks[track] {
+                tick += ev.delta.as_int();
+                if let TrackEventKind::Midi { channel, message: MidiMessage::PitchBend { bend } } = ev.kind {
+                    if channel.as_int() == ch {
+                        out.push((tick, bend.as_int()));
+                    }
+                }
+            }
+            out
+        };
+        let up = bends(1, 0).into_iter().find(|b| b.1 > 0).unwrap();
+        assert_eq!(up.0, 96);
+        for nth in 1..=3u32 {
+            let echoed: Vec<_> = bends(2, nth as u8).into_iter().filter(|b| b.1 > 0).collect();
+            assert_eq!(echoed, [(up.0 + nth * 192, up.1)]);
+        }
+    }
+
     /// Plays through a real CoreMIDI port and checks what arrives, and when.
     /// Run with `cargo test -- --ignored live_playback`.
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "needs CoreMIDI and real time"]
-    fn live_playback_sends_repeats() {
+    fn live_playback_bends_repeats_in_time() {
+        let msgs = play_and_record(&song_with_bend());
+        let up = |ch: u8| {
+            msgs.iter()
+                .filter(|m| m.1[0] == 0xE0 | ch && m.1[2] > 0x40)
+                .map(|m| m.0)
+                .collect::<Vec<_>>()
+        };
+        let start = up(0)[0];
+        for nth in 1..=3u8 {
+            let times: Vec<_> = up(nth).iter().map(|t| t.duration_since(start).as_millis()).collect();
+            println!("repeat {nth} bends up after {times:?} ms");
+            assert_eq!(times.len(), 1);
+            assert!(times[0].abs_diff(u128::from(nth) * 250) < 25, "{times:?}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn play_and_record(song: &Song) -> Vec<(std::time::Instant, Vec<u8>)> {
         use midir::os::unix::VirtualInput;
         use std::sync::{Arc, Mutex};
         use std::time::{Duration, Instant};
         let got: Arc<Mutex<Vec<(Instant, Vec<u8>)>>> = Arc::default();
         let sink = Arc::clone(&got);
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("Downstroke Delay Test {id}");
         let _port = midir::MidiInput::new("delay-test")
             .unwrap()
             .create_virtual(
-                "Downstroke Delay Test",
+                &name,
                 move |_, msg, _| sink.lock().unwrap().push((Instant::now(), msg.to_vec())),
                 (),
             )
             .unwrap();
         std::thread::sleep(Duration::from_millis(300));
         let opts = crate::theme::AppOptions {
-            preferred_midi_port: "Downstroke Delay Test".to_string(),
+            preferred_midi_port: name.clone(),
             ..Default::default()
         };
-        for (ping_pong, start) in [(true, 0), (false, 0)] {
-            got.lock().unwrap().clear();
-            let mut engine = crate::midi::MidiEngine::new();
-            engine.start_playback(&song_with_delay(ping_pong), start, None, true, &opts).unwrap();
-            while engine.is_playing() {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            std::thread::sleep(Duration::from_millis(50));
-            let msgs = got.lock().unwrap().clone();
+        let mut engine = crate::midi::MidiEngine::new();
+        engine.start_playback(song, 0, None, true, &opts).unwrap();
+        while engine.is_playing() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        let msgs = got.lock().unwrap().clone();
+        msgs
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "needs CoreMIDI and real time"]
+    fn live_playback_sends_repeats() {
+        for ping_pong in [true, false] {
+            let msgs = play_and_record(&song_with_delay(ping_pong));
             let first = msgs.iter().find(|m| m.1[0] & 0xF0 == 0x90).unwrap().0;
             let notes: Vec<(u128, u8, u8)> = msgs
                 .iter()

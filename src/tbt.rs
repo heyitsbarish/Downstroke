@@ -1484,9 +1484,14 @@ fn tempo_bytes(bpm: u16) -> [u8; 3] {
 /// Collects a track's Delay repeats into a MIDI track of their own.
 struct EchoTrack {
     channels: Vec<u8>,
+    /// The channels are the repeats' own, not the track's.
+    reserved: bool,
     fx: Option<DelayFx>,
     pan: u8,
     bank_selects: bool,
+    separate: bool,
+    /// The last delay that was on (its repeats may outlast it).
+    timing: Option<DelayFx>,
     /// Controller and program changes: (tick, message).
     controls: Vec<(i128, Vec<u8>)>,
     held: [Vec<(i128, u8, Repeat)>; 8],
@@ -1498,9 +1503,12 @@ impl EchoTrack {
     fn new(tr: &Track, track_ch: u8, own: &[u8], bank_selects: bool) -> Self {
         let mut me = Self {
             channels: if own.is_empty() { vec![track_ch] } else { own.to_vec() },
+            reserved: !own.is_empty(),
             fx: None,
             pan: tr.pan & 0x7F,
             bank_selects,
+            separate: crate::delay::needs_separate_channels(tr),
+            timing: None,
             controls: Vec::new(),
             held: Default::default(),
             notes: Vec::new(),
@@ -1509,9 +1517,9 @@ impl EchoTrack {
             return me;
         }
         if bank_selects && tr.midi_bank != 0 {
-            me.control(0, 0xB0, &[0x00, tr.midi_bank & 0x7F]);
+            me.control(0, 0.0, 0xB0, &[0x00, tr.midi_bank & 0x7F]);
         }
-        me.control(0, 0xC0, &[tr.clean_program & 0x7F]);
+        me.control(0, 0.0, 0xC0, &[tr.clean_program & 0x7F]);
         for (cc, value) in [
             (0x07, 127),
             (0x0A, tr.pan & 0x7F),
@@ -1523,26 +1531,35 @@ impl EchoTrack {
             (0x06, 24),
             (0x26, 0),
         ] {
-            me.control(0, 0xB0, &[cc, value]);
+            me.control(0, 0.0, 0xB0, &[cc, value]);
         }
-        me.bend(0, tr.pitch_bend);
+        me.bend(0, 0.0, tr.pitch_bend);
         me
     }
 
-    fn control(&mut self, tick: i128, status: u8, data: &[u8]) {
-        for &ch in &self.channels {
+    /// Sends a change to every repeat channel, as late as its repeat.
+    fn control(&mut self, tick: i128, bpm: f64, status: u8, data: &[u8]) {
+        for (slot, &ch) in self.channels.iter().enumerate() {
+            let offset = self.timing.map_or(0, |fx| fx.offset(slot + 1, bpm, TBT_TICKS_PER_SPACE as f64));
+            let at = tick + i128::from(offset);
             let mut msg = vec![status | ch];
             msg.extend_from_slice(data);
-            self.controls.push((tick, msg));
+            // A newer change replaces older ones that would arrive after it.
+            let same = |m: &[u8]| m[0] == msg[0] && (status != 0xB0 || m[1] == msg[1]);
+            self.controls.retain(|(t, m)| *t <= at || !same(m));
+            self.controls.push((at, msg));
         }
     }
 
-    fn bend(&mut self, tick: i128, cents: i16) {
+    fn bend(&mut self, tick: i128, bpm: f64, cents: i16) {
         let p = (((i32::from(cents) + 2400) * 16383) / 4800).clamp(0, 16383) as u16;
-        self.control(tick, 0xE0, &[(p & 0x7F) as u8, ((p >> 7) & 0x7F) as u8]);
+        self.control(tick, bpm, 0xE0, &[(p & 0x7F) as u8, ((p >> 7) & 0x7F) as u8]);
     }
 
     fn send_pan(&mut self, tick: i128) {
+        if !self.reserved {
+            return;
+        }
         let n = self.channels.len();
         for (slot, &ch) in self.channels.iter().enumerate() {
             let pan = self.fx.map_or(self.pan, |fx| fx.pan_for(slot, n, self.pan));
@@ -1552,33 +1569,39 @@ impl EchoTrack {
 
     fn set_fx(&mut self, tick: i128, fx: DelayFx) {
         self.fx = Some(fx);
+        if fx.is_on() {
+            self.timing = Some(fx);
+        }
         self.send_pan(tick);
     }
 
-    fn track_effect(&mut self, tick: i128, e: &TrackEffectChange) {
+    fn track_effect(&mut self, tick: i128, bpm: f64, e: &TrackEffectChange) {
+        if !self.reserved {
+            return; // the track's own channel already gets these
+        }
         let value = (e.value & 0x7F) as u8;
         match e.id {
             track_fx::INSTRUMENT => {
                 if self.bank_selects && (e.value & 0x8000) != 0 {
-                    self.control(tick, 0xB0, &[0x00, ((e.value >> 8) & 0x7F) as u8]);
+                    self.control(tick, bpm, 0xB0, &[0x00, ((e.value >> 8) & 0x7F) as u8]);
                 }
-                self.control(tick, 0xC0, &[value]);
+                self.control(tick, bpm, 0xC0, &[value]);
             }
             track_fx::PAN => {
                 self.pan = value;
                 self.send_pan(tick);
             }
-            track_fx::REVERB => self.control(tick, 0xB0, &[0x5B, value]),
-            track_fx::CHORUS => self.control(tick, 0xB0, &[0x5D, value]),
-            track_fx::MODULATION => self.control(tick, 0xB0, &[0x01, value]),
-            track_fx::PITCH_BEND => self.bend(tick, e.value as i16),
+            track_fx::REVERB => self.control(tick, bpm, 0xB0, &[0x5B, value]),
+            track_fx::CHORUS => self.control(tick, bpm, 0xB0, &[0x5D, value]),
+            track_fx::MODULATION => self.control(tick, bpm, 0xB0, &[0x01, value]),
+            track_fx::PITCH_BEND => self.bend(tick, bpm, e.value as i16),
             _ => {}
         }
     }
 
     fn note_on(&mut self, string: usize, tick: i128, note: u8, vel: u8, bpm: f64) {
         if let Some(fx) = self.fx {
-            let repeats = fx.repeats(vel, bpm, TBT_TICKS_PER_SPACE as f64, self.channels.len());
+            let repeats = fx.repeats(vel, bpm, TBT_TICKS_PER_SPACE as f64, self.channels.len(), self.separate && self.reserved);
             self.held[string].extend(repeats.into_iter().map(|r| (tick, note, r)));
         }
     }
@@ -1752,7 +1775,7 @@ pub fn export_midi_bytes(
                 }
                 if let Some(effs) = tr.track_effects.get(&sp) {
                     for e in effs {
-                        echo.track_effect(rounded_tick, e);
+                        echo.track_effect(rounded_tick, cur_bpm, e);
                         match e.id {
                             track_fx::VOLUME => cur_vel = (e.value & 0x7F) as u8,
                             track_fx::INSTRUMENT => {

@@ -730,6 +730,13 @@ struct Echo {
     start: Option<(u8, u8, u8)>,
 }
 
+/// A controller change on its way to a repeat channel, one delay after the original.
+struct EchoControl {
+    rt_idx: usize,
+    order: u64,
+    msg: [u8; 3],
+}
+
 /// Per-track Delay state during playback.
 struct EchoState {
     /// Channels reserved for this track's repeats; empty when they share its own channel.
@@ -739,10 +746,17 @@ struct EchoState {
     program: u8,
     pan: u8,
     /// Program last sent to each own channel.
-    sent: [Option<(u8, u8)>; 2],
+    sent: Vec<Option<(u8, u8)>>,
     /// Repeats planned for the note held on each string: (id, repeat, note).
     held: [Vec<(u64, Repeat, u8)>; 8],
     sounding: BTreeMap<(u8, u8), BTreeSet<u64>>,
+    /// Each repeat has its own channel because the track bends.
+    separate: bool,
+    /// The last delay that was on; its repeats may still be sounding after it is turned off.
+    timing: Option<DelayFx>,
+    next_order: u64,
+    /// Order of the last change applied per (status, controller), so late ones are dropped.
+    applied: BTreeMap<(u8, u8), u64>,
 }
 
 impl EchoState {
@@ -750,13 +764,42 @@ impl EchoState {
         self.own.get(slot).copied().unwrap_or(track_ch)
     }
 
-    /// Repeats a controller change on the repeat channels.
-    fn mirror(&self, conn: &Arc<Mutex<Option<ActiveOutput>>>, msg: &[u8]) {
-        for &ch in &self.own {
-            let mut m = msg.to_vec();
-            m[0] = (m[0] & 0xF0) | ch;
-            MidiEngine::send_raw(conn, &m);
+    fn set_fx(&mut self, fx: DelayFx) {
+        self.fx = Some(fx);
+        if fx.is_on() {
+            self.timing = Some(fx);
         }
+    }
+
+    /// Queues a controller change for each repeat channel, as late as its repeat.
+    fn mirror(
+        &mut self,
+        queue: &mut BTreeMap<i64, Vec<EchoControl>>,
+        rt_idx: usize,
+        tick: i64,
+        bpm: f64,
+        msg: [u8; 3],
+    ) {
+        for (slot, &ch) in self.own.iter().enumerate() {
+            let offset = self.timing.map_or(0, |fx| fx.offset(slot + 1, bpm, TICKS_PER_SPACE));
+            self.next_order += 1;
+            queue.entry(tick + offset).or_default().push(EchoControl {
+                rt_idx,
+                order: self.next_order,
+                msg: [(msg[0] & 0xF0) | ch, msg[1], msg[2]],
+            });
+        }
+    }
+
+    /// Whether a queued change is still the newest of its kind.
+    fn accept(&mut self, c: &EchoControl) -> bool {
+        let controller = if c.msg[0] & 0xF0 == 0xB0 { c.msg[1] } else { 0 };
+        let last = self.applied.entry((c.msg[0], controller)).or_default();
+        let newest = c.order > *last;
+        if newest {
+            *last = c.order;
+        }
+        newest
     }
 
     fn send_pan(&self, conn: &Arc<Mutex<Option<ActiveOutput>>>) {
@@ -929,9 +972,13 @@ fn run_playback_loop(
             bank: if enable_bank { bank } else { 0 },
             program,
             pan,
-            sent: [None; 2],
+            sent: vec![None; echo_channels[ti].len()],
             held: Default::default(),
             sounding: BTreeMap::new(),
+            separate: crate::delay::needs_separate_channels(tr),
+            timing: delay_fx.filter(|fx| fx.is_on()),
+            next_order: 0,
+            applied: BTreeMap::new(),
         };
         for ch in std::iter::once(ch).chain(echo.own.iter().copied()) {
             if enable_bank && bank != 0 {
@@ -1030,14 +1077,10 @@ fn run_playback_loop(
                     let ev_tick = base_tick + (frac * TICKS_PER_SPACE).round() as i64;
                     let moment = timeline.entry(ev_tick).or_default();
                     if let Some(&v) = tr.ext_cc7.get(&sp_idx) {
-                        for ch in std::iter::once(rt.ch).chain(rt.echo.own.iter().copied()) {
-                            moment.ext_cc_events.push((ch, 0x07, v.min(127)));
-                        }
+                        moment.ext_cc_events.push((rt.ch, 0x07, v.min(127)));
                     }
                     if let Some(&v) = tr.ext_cc11.get(&sp_idx) {
-                        for ch in std::iter::once(rt.ch).chain(rt.echo.own.iter().copied()) {
-                            moment.ext_cc_events.push((ch, 0x0B, v.min(127)));
-                        }
+                        moment.ext_cc_events.push((rt.ch, 0x0B, v.min(127)));
                     }
                     moment.track_spaces.push((rt_idx, sp_idx));
                 }
@@ -1056,10 +1099,14 @@ fn run_playback_loop(
 
     // Repeats are queued as notes are played, so they can run on past the last space.
     let mut echoes: BTreeMap<i64, Vec<Echo>> = BTreeMap::new();
+    let mut echo_controls: BTreeMap<i64, Vec<EchoControl>> = BTreeMap::new();
     let mut next_echo_id = 0u64;
 
     loop {
-        let next = [timeline.keys().next(), echoes.keys().next()];
+        if timeline.is_empty() && echoes.is_empty() {
+            break;
+        }
+        let next = [timeline.keys().next(), echoes.keys().next(), echo_controls.keys().next()];
         let Some(tick) = next.into_iter().flatten().min().copied() else { break };
         let moment = timeline.remove(&tick).unwrap_or_default();
         let (echo_ons, echo_offs): (Vec<Echo>, Vec<Echo>) =
@@ -1118,6 +1165,12 @@ fn run_playback_loop(
             }
         }
 
+        for c in echo_controls.remove(&tick).unwrap_or_default() {
+            if runtimes[c.rt_idx].echo.accept(&c) {
+                MidiEngine::send_raw(&conn, &c.msg);
+            }
+        }
+
         for &(ch, cc_num, val) in &moment.ext_cc_events {
             MidiEngine::send_raw(&conn, &[0xB0 | ch, cc_num, val]);
         }
@@ -1152,8 +1205,13 @@ fn run_playback_loop(
             let Some(space) = tr.spaces.get(sp_idx) else { continue };
 
             if let Some(&d) = tr.ext_delay.get(&sp_idx) {
-                rt.echo.fx = Some(d);
+                rt.echo.set_fx(d);
                 rt.echo.send_pan(&conn);
+            }
+            for (cc, events) in [(0x07, &tr.ext_cc7), (0x0B, &tr.ext_cc11)] {
+                if let Some(&v) = events.get(&sp_idx) {
+                    rt.echo.mirror(&mut echo_controls, rt_idx, tick, cur_bpm, [0xB0, cc, v.min(127)]);
+                }
             }
 
             if let Some(effs) = tr.track_effects.get(&sp_idx) {
@@ -1177,24 +1235,24 @@ fn run_playback_loop(
                         track_fx::REVERB => {
                             let msg = [0xB0 | rt.ch, 0x5B, (e.value & 0x7F) as u8];
                             MidiEngine::send_raw(&conn, &msg);
-                            rt.echo.mirror(&conn, &msg);
+                            rt.echo.mirror(&mut echo_controls, rt_idx, tick, cur_bpm, msg);
                         }
                         track_fx::CHORUS => {
                             let msg = [0xB0 | rt.ch, 0x5D, (e.value & 0x7F) as u8];
                             MidiEngine::send_raw(&conn, &msg);
-                            rt.echo.mirror(&conn, &msg);
+                            rt.echo.mirror(&mut echo_controls, rt_idx, tick, cur_bpm, msg);
                         }
                         track_fx::MODULATION => {
                             let msg = [0xB0 | rt.ch, 0x01, (e.value & 0x7F) as u8];
                             MidiEngine::send_raw(&conn, &msg);
-                            rt.echo.mirror(&conn, &msg);
+                            rt.echo.mirror(&mut echo_controls, rt_idx, tick, cur_bpm, msg);
                         }
                         track_fx::PITCH_BEND => {
                             let signed = e.value as i16 as i32;
                             let p = (((signed + 2400) * 16383) / 4800).clamp(0, 16383) as u16;
                             let msg = [0xE0 | rt.ch, (p & 0x7F) as u8, ((p >> 7) & 0x7F) as u8];
                             MidiEngine::send_raw(&conn, &msg);
-                            rt.echo.mirror(&conn, &msg);
+                            rt.echo.mirror(&mut echo_controls, rt_idx, tick, cur_bpm, msg);
                         }
                         _ => {}
                     }
@@ -1267,7 +1325,7 @@ fn run_playback_loop(
                 };
                 MidiEngine::send_raw(&conn, &[0x90 | rt.ch, midi_note, vel]);
                 if let Some(fx) = rt.echo.fx {
-                    for r in fx.repeats(vel, cur_bpm, TICKS_PER_SPACE, rt.echo.own.len()) {
+                    for r in fx.repeats(vel, cur_bpm, TICKS_PER_SPACE, rt.echo.own.len(), rt.echo.separate) {
                         next_echo_id += 1;
                         echoes.entry(tick + r.offset).or_default().push(Echo {
                             rt_idx,
