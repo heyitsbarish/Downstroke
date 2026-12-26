@@ -696,7 +696,7 @@ pub fn render_tab_canvas(
                         continue;
                     }
                     let x = grid_origin_x + time_grid.plain_col_x(pos);
-                    if bl.is_double_bar {
+                    if bl.is_double_bar && !bl.is_open_repeat && !bl.is_close_repeat {
                         body_painter.line_segment(
                             [Pos2::new(x - 2.0, staff_top), Pos2::new(x - 2.0, staff_bot)],
                             Stroke::new(1.6_f32, bar_color),
@@ -910,12 +910,12 @@ pub fn render_tab_canvas(
                         .map(Vec::as_slice)
                         .unwrap_or(&[]);
                     let plain = tr.track_space_to_plain(sp_idx);
-                    let is_ext_anchor = tr.plain_to_track_space(plain) == sp_idx;
-                    let ext_count = if is_ext_anchor {
-                        tr.ext_event_count_at(plain)
+                    let plain_anchor = if tr.plain_to_track_space(plain) == sp_idx {
+                        Some(plain)
                     } else {
-                        0
+                        None
                     };
+                    let ext_count = tr.ext_event_count_at(sp_idx, plain_anchor);
                     let total_fx_count = base_effs.len() + ext_count;
                     if total_fx_count > 0 {
                         let sym = if total_fx_count > 1 {
@@ -923,7 +923,7 @@ pub fn render_tab_canvas(
                         } else if !base_effs.is_empty() {
                             base_effs[0].letter()
                         } else {
-                            tr.ext_single_letter_at(plain).unwrap_or('+')
+                            tr.ext_single_letter_at(sp_idx, plain_anchor).unwrap_or('+')
                         };
                         let fx_center = Pos2::new(cell_x, origin.y + tl.fx_y);
                         let fx_rect = Rect::from_center_size(
@@ -935,8 +935,8 @@ pub fn render_tab_canvas(
                         );
                         let ext_accent = if ext_count > 0 {
                             Some(
-                                tr.ext_colors
-                                    .get(&plain)
+                                plain_anchor
+                                    .and_then(|p| tr.ext_colors.get(&p))
                                     .and_then(|hex| parse_hex_rgb(hex))
                                     .map(|[r, g, b]| Color32::from_rgb(r, g, b))
                                     .unwrap_or(accent_color),
@@ -1033,8 +1033,8 @@ pub fn render_tab_canvas(
                         if tl.expand_t > 0.5 {
                             let mut tip_lines: Vec<String> =
                                 base_effs.iter().map(|e| e.describe()).collect();
-                            if is_ext_anchor && ext_count > 0 {
-                                tip_lines.extend(tr.ext_event_descriptions_at(plain));
+                            if ext_count > 0 {
+                                tip_lines.extend(tr.ext_event_descriptions_at(sp_idx, plain_anchor));
                             }
                             let tip = tip_lines.join("\n");
                             ui.interact(
@@ -1116,21 +1116,80 @@ pub fn render_tab_canvas(
             );
             painter.rect_filled(hdr_bg, CornerRadius::ZERO, bg_color);
             if let Some(tr_rgb) = ext_track_rgb {
-                painter.rect_filled(
-                    Rect::from_min_max(
-                        Pos2::new(hdr_bg.left(), hdr_bg.top() + 1.0),
-                        Pos2::new(hdr_bg.left() + 3.0 * zoom, hdr_bg.bottom() - 1.0),
-                    ),
-                    CornerRadius::ZERO,
-                    tr_rgb,
-                );
-                painter.line_segment(
-                    [
-                        Pos2::new(text_x, hdr_bg.bottom() - 1.0),
-                        Pos2::new(hdr_bg.right() - 4.0 * zoom, hdr_bg.bottom() - 1.0),
-                    ],
-                    Stroke::new(1.5_f32, tr_rgb),
-                );
+                let x_left = hdr_bg.left();
+                let y_top = hdr_bg.top() + 1.0;
+                let y_bot = hdr_bg.bottom() - 1.0;
+                let bar_w = (2.5 * zoom).max(2.0);
+                let line_h = (1.75 * zoom).max(1.5);
+                let line_top = (y_bot - line_h).max(y_top);
+                let x_mid = text_x + hdr_galley.size().x * 0.35;
+                let x_end = text_x + hdr_galley.size().x + 4.0 * zoom;
+                let solid = Color32::from_rgba_unmultiplied(tr_rgb.r(), tr_rgb.g(), tr_rgb.b(), 245);
+                let v_top = Color32::from_rgba_unmultiplied(tr_rgb.r(), tr_rgb.g(), tr_rgb.b(), 24);
+                let h_mid = Color32::from_rgba_unmultiplied(tr_rgb.r(), tr_rgb.g(), tr_rgb.b(), 215);
+                let h_end = Color32::from_rgba_unmultiplied(tr_rgb.r(), tr_rgb.g(), tr_rgb.b(), 0);
+
+                // Vertical left bar fading gently upward from the bottom-left corner
+                let mut v_mesh = egui::Mesh::default();
+                v_mesh.vertices.push(egui::epaint::Vertex {
+                    pos: Pos2::new(x_left, y_top),
+                    uv: egui::epaint::WHITE_UV,
+                    color: v_top,
+                });
+                v_mesh.vertices.push(egui::epaint::Vertex {
+                    pos: Pos2::new(x_left + bar_w, y_top),
+                    uv: egui::epaint::WHITE_UV,
+                    color: v_top,
+                });
+                v_mesh.vertices.push(egui::epaint::Vertex {
+                    pos: Pos2::new(x_left + bar_w, line_top),
+                    uv: egui::epaint::WHITE_UV,
+                    color: solid,
+                });
+                v_mesh.vertices.push(egui::epaint::Vertex {
+                    pos: Pos2::new(x_left, line_top),
+                    uv: egui::epaint::WHITE_UV,
+                    color: solid,
+                });
+                v_mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+                painter.add(egui::Shape::mesh(v_mesh));
+
+                // Connected horizontal underline spanning icons + text, fading smoothly to transparent
+                let mut h_mesh = egui::Mesh::default();
+                h_mesh.vertices.push(egui::epaint::Vertex {
+                    pos: Pos2::new(x_left, line_top),
+                    uv: egui::epaint::WHITE_UV,
+                    color: solid,
+                });
+                h_mesh.vertices.push(egui::epaint::Vertex {
+                    pos: Pos2::new(x_left, y_bot),
+                    uv: egui::epaint::WHITE_UV,
+                    color: solid,
+                });
+                h_mesh.vertices.push(egui::epaint::Vertex {
+                    pos: Pos2::new(x_mid, line_top),
+                    uv: egui::epaint::WHITE_UV,
+                    color: h_mid,
+                });
+                h_mesh.vertices.push(egui::epaint::Vertex {
+                    pos: Pos2::new(x_mid, y_bot),
+                    uv: egui::epaint::WHITE_UV,
+                    color: h_mid,
+                });
+                h_mesh.vertices.push(egui::epaint::Vertex {
+                    pos: Pos2::new(x_end, line_top),
+                    uv: egui::epaint::WHITE_UV,
+                    color: h_end,
+                });
+                h_mesh.vertices.push(egui::epaint::Vertex {
+                    pos: Pos2::new(x_end, y_bot),
+                    uv: egui::epaint::WHITE_UV,
+                    color: h_end,
+                });
+                h_mesh
+                    .indices
+                    .extend_from_slice(&[0, 2, 3, 0, 3, 1, 2, 4, 5, 2, 5, 3]);
+                painter.add(egui::Shape::mesh(h_mesh));
             }
 
             let m_bg = if tr.ui_muted {

@@ -20,13 +20,14 @@ It is maintained independently by Barish Rocco Madanoglu, and picks up new featu
 - **Sound out of the box** - Plays through Apple's built-in General MIDI synth, so there is nothing else to install. You can also send MIDI to any CoreMIDI device, such as the IAC Driver, a hardware port or another app.
 - **Logic Pro-inspired look** - A centred transport with a bar and tempo display, Apple's system fonts, Mac-style controls and the Logic Dark theme.
 - **Native menu bar and shortcuts** - Every command is in the menu bar with the ⌘ shortcuts you'd expect, and TabIt's own shortcuts work on ⌃. If you'd rather have the menus inside the window, turn on **View ▸ Show Menus in Window**.
-- **Works with Finder** - Double-click a `.tbt` file, or drop it on the Dock icon, to open it in a new tab.
+- **Works with Finder** - Double-click a `.tbt` file, or drop it on the window or the Dock icon, to open it in a new tab. Drop a MIDI file on the window to import it.
 - **Apple Silicon and Metal** - Runs natively, with no translation layer. The app icon follows your light or dark appearance.
 
 ## Features from Rabit
 
 - **Full TabIt (`.tbt`) compatibility** - Reads and writes files that still open in the original TabIt.
 - **MIDI import** - Turn a MIDI file into a new song, or add chosen tracks to the song you have open. It works out playable strings and frets for you, keeps hand movement and ringing strings in mind, can merge duplicate tracks and drums, adds soft notes and triplets where they fit, and tells you if a note had to be dropped.
+- **MusicXML export** - Take a song to notation apps as tablature or standard notation, with a clef chosen for each track.
 - **Merge tracks** - Combine two or more tracks into one, such as the left and right hands of a piano part. It works out playable strings and frets the same way MIDI import does.
 - **Skills** - Run ready-made changes on a selection, a track or the whole song: fit notes to a range, snap to a scale, pull out the melody or bassline, thin out chords and more. You can add your own as small JSON files.
 - **Quick note changes** - Raise or lower a note or a whole selection by one fret or one octave.

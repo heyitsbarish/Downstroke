@@ -25,6 +25,10 @@ use crate::skills::{
     default_param_values, load_all_skills, open_folder_in_os, parse_note_name, run_skill_on_song,
     save_skill_json, LoadedSkill, SkillOutputMode, SkillParamKind, SkillScope,
 };
+use crate::musicxml_export::{
+    export_musicxml_string, suggest_standard_clef, suggest_track_mode, MusicXmlClef,
+    MusicXmlExportOptions, MusicXmlTrackMode,
+};
 use crate::tbt::{export_ascii_text, export_midi_bytes};
 use crate::theme::{
     builtin_themes, AppOptions, MidiImportTuningMode, MidiImportUserTuningMode, Theme, ThemeColors,
@@ -42,6 +46,7 @@ use egui::Context;
 use egui_phosphor::regular as icon;
 use midly::Smf;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -103,7 +108,7 @@ pub enum HelperTab {
     Scale,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DialogAction {
     None,
     SaveAndExit,
@@ -122,6 +127,10 @@ pub enum DialogAction {
         current_track_only: bool,
         start_plain: usize,
         preserve_start_pos: bool,
+    },
+    ImportDroppedMidi {
+        path: PathBuf,
+        as_new_song: bool,
     },
 }
 
@@ -399,6 +408,16 @@ pub enum ActiveDialog {
         include_bank_selects: bool,
         include_repeats: bool,
         default_file_name: String,
+        track_names: Vec<String>,
+    },
+    ExportMusicXml {
+        selected_tracks: Vec<bool>,
+        include_muted: bool,
+        include_repeats: bool,
+        default_file_name: String,
+        track_modes: Vec<MusicXmlTrackMode>,
+        track_clefs: Vec<MusicXmlClef>,
+        track_octave_shifts: Vec<i8>,
     },
     ExportText {
         all_tracks: bool,
@@ -451,6 +470,10 @@ pub enum ActiveDialog {
     Skills(SkillsDialogState),
     ConfirmRemoveUnusedBars {
         bar_count: usize,
+    },
+    ConfirmDroppedMidi {
+        path: PathBuf,
+        file_name: String,
     },
 }
 
@@ -1809,16 +1832,16 @@ pub fn render_active_dialog(
                         if let Some(tr) = editor.song.tracks.get_mut(ti) {
                             let plain = tr.track_space_to_plain(sp);
                             if *en_ext_cc7 {
-                                tr.ext_cc7.insert(plain, (*ext_cc7_val).min(127));
+                                tr.ext_cc7.insert(sp, (*ext_cc7_val).min(127));
                                 editor.last_track_fx_id = Some(track_fx::EXT_CC7);
                             } else {
-                                tr.ext_cc7.remove(&plain);
+                                tr.ext_cc7.remove(&sp);
                             }
                             if *en_ext_cc11 {
-                                tr.ext_cc11.insert(plain, (*ext_cc11_val).min(127));
+                                tr.ext_cc11.insert(sp, (*ext_cc11_val).min(127));
                                 editor.last_track_fx_id = Some(track_fx::EXT_CC11);
                             } else {
-                                tr.ext_cc11.remove(&plain);
+                                tr.ext_cc11.remove(&sp);
                             }
                             if *en_ext_title {
                                 tr.ext_titles
@@ -4822,7 +4845,22 @@ pub fn render_active_dialog(
             include_bank_selects,
             include_repeats,
             default_file_name,
+            track_names,
         } => {
+            if track_names.len() < editor.song.tracks.len() {
+                let ch_map = editor.song.compute_midi_channel_map();
+                for ti in track_names.len()..editor.song.tracks.len() {
+                    let tr = &editor.song.tracks[ti];
+                    let is_ch10 = ch_map.get(ti).copied() == Some(9);
+                    let default_name = tr
+                        .ext_title
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| track_instrument_name(tr, is_ch10));
+                    track_names.push(default_name.to_string());
+                }
+            }
             let mut save_clicked = false;
             let mut cancel_clicked = false;
             let win_closed = modern_window(
@@ -4830,12 +4868,15 @@ pub fn render_active_dialog(
                 &palette,
                 egui::Id::new("rabit_export_midi_win"),
                 "Export Standard MIDI (.mid)",
-                330.0,
+                430.0,
                 |ui, win_w| {
                     modern_body(ui, 14, 10, |ui| {
                         ui.set_width(win_w - 28.0);
-                        ui.radio_value(all_tracks, true, "All Tracks");
-                        ui.radio_value(all_tracks, false, "Current Track Only");
+                        ui.horizontal(|ui| {
+                            ui.radio_value(all_tracks, true, "All Tracks");
+                            ui.add_space(10.0);
+                            ui.radio_value(all_tracks, false, "Current Track Only");
+                        });
                         ui.add_space(4.0);
                         modern_checkbox(
                             ui,
@@ -4850,6 +4891,49 @@ pub fn render_active_dialog(
                             "Include Bank Select (CC0)",
                         );
                         modern_checkbox(ui, &palette, include_repeats, "Include repeats");
+                        ui.add_space(8.0);
+                        modern_section_header(
+                            ui,
+                            &palette,
+                            "Track Names (MIDI Metadata)",
+                            None,
+                            true,
+                        );
+                        ui.add_space(4.0);
+                        let indices_to_show: Vec<usize> = if *all_tracks {
+                            (0..editor.song.tracks.len()).collect()
+                        } else if editor.cursor.track_idx < editor.song.tracks.len() {
+                            vec![editor.cursor.track_idx]
+                        } else {
+                            Vec::new()
+                        };
+                        let name_w = (win_w - 28.0 - 76.0).max(160.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("export_midi_track_names")
+                            .max_height(200.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                for ti in indices_to_show {
+                                    ui.horizontal(|ui| {
+                                        ui.add_sized(
+                                            [64.0, 22.0],
+                                            egui::Label::new(
+                                                egui::RichText::new(format!("Track {}", ti + 1))
+                                                    .size(11.5)
+                                                    .color(palette.text_muted),
+                                            ),
+                                        );
+                                        modern_text_input(
+                                            ui,
+                                            &palette,
+                                            &mut track_names[ti],
+                                            name_w,
+                                            "Track name",
+                                        );
+                                    });
+                                    ui.add_space(2.0);
+                                }
+                            });
                     });
                     modern_footer(ui, &palette, win_w, |ui| {
                         if modern_primary_button(ui, &palette, "Save MIDI...").clicked() {
@@ -4873,6 +4957,7 @@ pub fn render_active_dialog(
                     *include_muted,
                     *include_bank_selects,
                     *include_repeats,
+                    Some(track_names.as_slice()),
                 );
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter("MIDI File", &["mid", "midi"])
@@ -4885,6 +4970,359 @@ pub fn render_active_dialog(
                                 Some(format!("Exported MIDI: {}", path.display()))
                         }
                         Err(e) => editor.status_notice = Some(format!("MIDI export failed: {e}")),
+                    }
+                }
+                close = true;
+            } else if cancel_clicked || win_closed {
+                close = true;
+            }
+        }
+        ActiveDialog::ExportMusicXml {
+            selected_tracks,
+            include_muted,
+            include_repeats,
+            default_file_name,
+            track_modes,
+            track_clefs,
+            track_octave_shifts,
+        } => {
+            let ch_map = editor.song.compute_midi_channel_map();
+            if selected_tracks.len() < editor.song.tracks.len() {
+                selected_tracks.resize(editor.song.tracks.len(), true);
+            }
+            if track_modes.len() < editor.song.tracks.len() {
+                for ti in track_modes.len()..editor.song.tracks.len() {
+                    let tr = &editor.song.tracks[ti];
+                    let is_ch10 = ch_map.get(ti).copied() == Some(9);
+                    track_modes.push(suggest_track_mode(tr, is_ch10));
+                }
+            }
+            if track_clefs.len() < editor.song.tracks.len() {
+                track_clefs.resize(editor.song.tracks.len(), MusicXmlClef::Auto);
+            }
+            if track_octave_shifts.len() < editor.song.tracks.len() {
+                track_octave_shifts.resize(editor.song.tracks.len(), 0);
+            }
+            let track_count = editor.song.tracks.len();
+            let mut save_clicked = false;
+            let mut cancel_clicked = false;
+            let mut reset_suggested = false;
+            let win_closed = modern_window(
+                ctx,
+                &palette,
+                egui::Id::new("rabit_export_musicxml_win"),
+                "Export MusicXML (.musicxml)",
+                584.0,
+                |ui, win_w| {
+                    let any_selected = selected_tracks.iter().take(track_count).any(|&s| s);
+                    modern_body(ui, 14, 10, |ui| {
+                        let inner_w = (win_w - 28.0).max(340.0);
+                        ui.set_width(inner_w);
+                        modern_checkbox(
+                            ui,
+                            &palette,
+                            include_muted,
+                            "Include muted string ('x') notes",
+                        );
+                        modern_checkbox(ui, &palette, include_repeats, "Include repeats");
+                        ui.add_space(8.0);
+                        modern_section_header(
+                            ui,
+                            &palette,
+                            "Track Notation Format",
+                            Some("Select which tracks to export (formats & clefs auto-suggested)"),
+                            true,
+                        );
+                        ui.add_space(4.0);
+                        let check_w = 20.0;
+                        let mode_w = 132.0;
+                        let clef_w = 132.0;
+                        let oct_w = 62.0;
+                        let label_w =
+                            (inner_w - check_w - mode_w - clef_w - oct_w - 36.0).max(120.0);
+                        ui.horizontal(|ui| {
+                            let mut all_checked =
+                                track_count > 0 && selected_tracks.iter().take(track_count).all(|&s| s);
+                            let mut toggled_all = false;
+                            ui.allocate_ui_with_layout(
+                                egui::Vec2::new(check_w, 19.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    if modern_checkbox(ui, &palette, &mut all_checked, "")
+                                        .on_hover_text("Select / deselect all tracks")
+                                        .changed()
+                                    {
+                                        toggled_all = true;
+                                    }
+                                },
+                            );
+                            if toggled_all {
+                                for s in selected_tracks.iter_mut().take(track_count) {
+                                    *s = all_checked;
+                                }
+                            }
+                            ui.add_sized(
+                                [label_w, 16.0],
+                                egui::Label::new(
+                                    egui::RichText::new("Track")
+                                        .size(10.5)
+                                        .color(palette.text_muted),
+                                ),
+                            );
+                            ui.add_sized(
+                                [mode_w, 16.0],
+                                egui::Label::new(
+                                    egui::RichText::new("Format")
+                                        .size(10.5)
+                                        .color(palette.text_muted),
+                                ),
+                            );
+                            ui.add_sized(
+                                [clef_w, 16.0],
+                                egui::Label::new(
+                                    egui::RichText::new("Clef")
+                                        .size(10.5)
+                                        .color(palette.text_muted),
+                                ),
+                            );
+                            ui.add_sized(
+                                [oct_w, 16.0],
+                                egui::Label::new(
+                                    egui::RichText::new("Oct")
+                                        .size(10.5)
+                                        .color(palette.text_muted),
+                                ),
+                            )
+                            .on_hover_text(
+                                "Optional octave shift for Standard Notation (e.g. +1 to bring guitar-range notes into flute range).",
+                            );
+                        });
+                        ui.add_space(2.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("export_musicxml_track_modes")
+                            .max_height(240.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                for ti in 0..track_count {
+                                    let tr = &editor.song.tracks[ti];
+                                    let is_ch10 = ch_map.get(ti).copied() == Some(9);
+                                    let inst_name = track_instrument_name(tr, is_ch10);
+                                    let display_name = tr
+                                        .ext_title
+                                        .as_deref()
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or(inst_name);
+                                    let row_label = format!("Track {} · {}", ti + 1, display_name);
+                                    let hover_text = if display_name != inst_name {
+                                        format!("Track {}: {} ({})", ti + 1, display_name, inst_name)
+                                    } else {
+                                        format!("Track {}: {}", ti + 1, inst_name)
+                                    };
+                                    ui.horizontal(|ui| {
+                                        ui.allocate_ui_with_layout(
+                                            egui::Vec2::new(check_w, 22.0),
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                            |ui| {
+                                                modern_checkbox(
+                                                    ui,
+                                                    &palette,
+                                                    &mut selected_tracks[ti],
+                                                    "",
+                                                );
+                                            },
+                                        );
+                                        let is_selected = selected_tracks[ti];
+                                        let name_color = if is_selected {
+                                            palette.text
+                                        } else {
+                                            palette.text_muted
+                                        };
+                                        ui.add_sized(
+                                            [label_w, 22.0],
+                                            egui::Label::new(
+                                                egui::RichText::new(row_label)
+                                                    .size(11.5)
+                                                    .color(name_color),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(hover_text);
+                                        ui.add_enabled_ui(is_selected, |ui| {
+                                            let current_mode = track_modes[ti];
+                                            modern_combo(
+                                                ui,
+                                                &palette,
+                                                ("export_mxml_mode", ti),
+                                                mode_w,
+                                                current_mode.label(),
+                                                |ui| {
+                                                    for mode in MusicXmlTrackMode::ALL {
+                                                        ui.selectable_value(
+                                                            &mut track_modes[ti],
+                                                            mode,
+                                                            mode.label(),
+                                                        );
+                                                    }
+                                                },
+                                            );
+                                            if current_mode == MusicXmlTrackMode::StandardNotation {
+                                                let oct = track_octave_shifts[ti];
+                                                let suggested_clef = suggest_standard_clef(tr, oct);
+                                                let current_clef = track_clefs[ti];
+                                                let clef_text = if current_clef == MusicXmlClef::Auto {
+                                                    format!("Auto ({})", suggested_clef.label())
+                                                } else {
+                                                    current_clef.label().to_string()
+                                                };
+                                                modern_combo(
+                                                    ui,
+                                                    &palette,
+                                                    ("export_mxml_clef", ti),
+                                                    clef_w,
+                                                    clef_text,
+                                                    |ui| {
+                                                        for clef in MusicXmlClef::ALL {
+                                                            let item_text =
+                                                                if clef == MusicXmlClef::Auto {
+                                                                    format!(
+                                                                        "Auto ({})",
+                                                                        suggested_clef.label()
+                                                                    )
+                                                                } else {
+                                                                    clef.label().to_string()
+                                                                };
+                                                            ui.selectable_value(
+                                                                &mut track_clefs[ti],
+                                                                clef,
+                                                                item_text,
+                                                            );
+                                                        }
+                                                    },
+                                                );
+                                                let oct_text = if oct > 0 {
+                                                    format!("+{oct}")
+                                                } else {
+                                                    format!("{oct}")
+                                                };
+                                                modern_combo(
+                                                    ui,
+                                                    &palette,
+                                                    ("export_mxml_oct", ti),
+                                                    oct_w,
+                                                    oct_text,
+                                                    |ui| {
+                                                        for shift in [-2_i8, -1, 0, 1, 2] {
+                                                            let lbl = if shift > 0 {
+                                                                format!("+{shift}")
+                                                            } else {
+                                                                format!("{shift}")
+                                                            };
+                                                            ui.selectable_value(
+                                                                &mut track_octave_shifts[ti],
+                                                                shift,
+                                                                lbl,
+                                                            );
+                                                        }
+                                                    },
+                                                )
+                                                .response
+                                                .on_hover_text(
+                                                    "Shift exported pitches by octaves (0 keeps original sounding pitch).",
+                                                );
+                                            } else {
+                                                ui.add_sized(
+                                                    [clef_w, 22.0],
+                                                    egui::Label::new(
+                                                        egui::RichText::new("—")
+                                                            .size(11.5)
+                                                            .color(palette.text_muted),
+                                                    ),
+                                                );
+                                                ui.add_sized(
+                                                    [oct_w, 22.0],
+                                                    egui::Label::new(
+                                                        egui::RichText::new("—")
+                                                            .size(11.5)
+                                                            .color(palette.text_muted),
+                                                    ),
+                                                );
+                                            }
+                                        });
+                                    });
+                                    ui.add_space(2.0);
+                                }
+                            });
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if modern_secondary_button(ui, &palette, "Auto-Suggest").clicked() {
+                                reset_suggested = true;
+                            }
+                            ui.add_space(6.0);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(
+                                        "Clefs adapt automatically to each track's average note pitch (including Oct shift).",
+                                    )
+                                    .size(10.5)
+                                    .color(palette.text_muted),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Wrap),
+                            );
+                        });
+                    });
+                    modern_footer(ui, &palette, win_w, |ui| {
+                        ui.add_enabled_ui(any_selected, |ui| {
+                            if modern_primary_button(ui, &palette, "Save MusicXML...").clicked() {
+                                save_clicked = true;
+                            }
+                        });
+                        if modern_secondary_button(ui, &palette, "Cancel").clicked() {
+                            cancel_clicked = true;
+                        }
+                    });
+                },
+            );
+            if reset_suggested {
+                track_modes.clear();
+                for ti in 0..track_count {
+                    let tr = &editor.song.tracks[ti];
+                    let is_ch10 = ch_map.get(ti).copied() == Some(9);
+                    track_modes.push(suggest_track_mode(tr, is_ch10));
+                }
+                track_clefs.fill(MusicXmlClef::Auto);
+            }
+            if save_clicked {
+                let indices: Vec<usize> = (0..track_count)
+                    .filter(|&ti| selected_tracks.get(ti).copied().unwrap_or(false))
+                    .collect();
+                if !indices.is_empty() {
+                    let xml = export_musicxml_string(
+                        &editor.song,
+                        &indices,
+                        MusicXmlExportOptions {
+                            include_muted_strings: *include_muted,
+                            include_repeats: *include_repeats,
+                            track_modes: track_modes.clone(),
+                            track_clefs: track_clefs.clone(),
+                            track_octave_shifts: track_octave_shifts.clone(),
+                        },
+                    );
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("MusicXML File", &["musicxml", "xml"])
+                        .set_file_name(default_file_name.as_str())
+                        .save_file()
+                    {
+                        match std::fs::write(&path, xml.as_bytes()) {
+                            Ok(_) => {
+                                editor.status_notice =
+                                    Some(format!("Exported MusicXML: {}", path.display()))
+                            }
+                            Err(e) => {
+                                editor.status_notice =
+                                    Some(format!("MusicXML export failed: {e}"))
+                            }
+                        }
                     }
                 }
                 close = true;
@@ -7376,6 +7814,73 @@ pub fn render_active_dialog(
             );
             if confirm_clicked {
                 editor.remove_unused_bars_after_cursor();
+                close = true;
+            } else if cancel_clicked || win_closed {
+                close = true;
+            }
+        }
+        ActiveDialog::ConfirmDroppedMidi { path, file_name } => {
+            let mut new_song_clicked = false;
+            let mut current_song_clicked = false;
+            let mut cancel_clicked = false;
+            let win_closed = modern_window(
+                ctx,
+                &palette,
+                egui::Id::new("rabit_confirm_dropped_midi_win"),
+                "Import MIDI File",
+                430.0,
+                |ui, win_w| {
+                    modern_body(ui, 14, 12, |ui| {
+                        ui.set_width(win_w - 28.0);
+                        ui.horizontal_top(|ui| {
+                            ui.label(
+                                egui::RichText::new(icon::MUSIC_NOTES)
+                                    .size(22.0)
+                                    .color(palette.accent),
+                            );
+                            ui.add_space(6.0);
+                            ui.vertical(|ui| {
+                                ui.add(
+                                    egui::Label::new(format!(
+                                        "How would you like to import \"{file_name}\"?"
+                                    ))
+                                    .wrap_mode(egui::TextWrapMode::Wrap),
+                                );
+                                ui.add_space(4.0);
+                                ui.label(
+                                    egui::RichText::new(
+                                        "New Song opens it in a new tab using your MIDI Import settings. Current Song opens the track mapper window.",
+                                    )
+                                    .size(11.0)
+                                    .color(palette.text_muted),
+                                );
+                            });
+                        });
+                    });
+                    modern_footer(ui, &palette, win_w, |ui| {
+                        if modern_primary_button(ui, &palette, "New Song").clicked() {
+                            new_song_clicked = true;
+                        }
+                        if modern_secondary_button(ui, &palette, "Current Song").clicked() {
+                            current_song_clicked = true;
+                        }
+                        if modern_secondary_button(ui, &palette, "Cancel").clicked() {
+                            cancel_clicked = true;
+                        }
+                    });
+                },
+            );
+            if new_song_clicked {
+                dialog_action = DialogAction::ImportDroppedMidi {
+                    path: path.clone(),
+                    as_new_song: true,
+                };
+                close = true;
+            } else if current_song_clicked {
+                dialog_action = DialogAction::ImportDroppedMidi {
+                    path: path.clone(),
+                    as_new_song: false,
+                };
                 close = true;
             } else if cancel_clicked || win_closed {
                 close = true;

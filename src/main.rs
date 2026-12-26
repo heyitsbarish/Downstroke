@@ -9,6 +9,7 @@ mod macos;
 mod midi;
 mod midi2tab;
 mod model;
+mod musicxml_export;
 mod rbt_ext;
 mod skills;
 mod tbt;
@@ -242,6 +243,7 @@ fn build_native_options(
         .with_app_id("rabit")
         // eframe also copies this initial title onto the macOS app menu, so keep it plain there.
         .with_title(if cfg!(target_os = "macos") { "Downstroke" } else { "Untitled — Rabit" })
+        .with_drag_and_drop(true)
         .with_inner_size([1280.0, 800.0])
         .with_min_inner_size([840.0, 520.0]);
 

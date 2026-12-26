@@ -74,7 +74,9 @@ pub struct TrackExtPayload {
     pub ui_collapsed: Option<bool>,
     pub ui_hide_text: Option<bool>,
     pub cc7: BTreeMap<usize, u8>,
+    pub cc7_sp: BTreeMap<usize, u8>,
     pub cc11: BTreeMap<usize, u8>,
+    pub cc11_sp: BTreeMap<usize, u8>,
     pub titles: BTreeMap<usize, String>,
     pub colors: BTreeMap<usize, String>,
     pub unknown: Map<String, Value>,
@@ -372,7 +374,9 @@ pub fn extract(raw_comment: &str) -> ExtractedExtData {
             "initial_cc11",
             "ui",
             "cc7",
+            "cc7_sp",
             "cc11",
+            "cc11_sp",
             "titles",
             "colors",
         ];
@@ -423,7 +427,9 @@ pub fn extract(raw_comment: &str) -> ExtractedExtData {
                 tp.ui_hide_text = ui_obj.get("hide_text").and_then(Value::as_bool);
             }
             tp.cc7 = parse_cc_events(to.get("cc7"));
+            tp.cc7_sp = parse_cc_events(to.get("cc7_sp"));
             tp.cc11 = parse_cc_events(to.get("cc11"));
+            tp.cc11_sp = parse_cc_events(to.get("cc11_sp"));
             tp.titles = parse_string_events(to.get("titles"), false);
             tp.colors = parse_string_events(to.get("colors"), true);
             result.tracks.insert(idx, tp);
@@ -464,16 +470,23 @@ pub fn apply_to_song(song: &mut Song, ext: ExtractedExtData) {
             if let Some(hide_text) = tp.ui_hide_text {
                 tr.ui_hide_text = hide_text;
             }
-            tr.ext_cc7 = tp
-                .cc7
-                .into_iter()
-                .map(|(sp, v)| (sp.min(max_space), v.min(127)))
-                .collect();
-            tr.ext_cc11 = tp
-                .cc11
-                .into_iter()
-                .map(|(sp, v)| (sp.min(max_space), v.min(127)))
-                .collect();
+            let tr_max_sp = tr.spaces.len().saturating_sub(1);
+            tr.ext_cc7.clear();
+            for (plain, v) in tp.cc7 {
+                let sp = tr.plain_to_track_space(plain.min(max_space)).min(tr_max_sp);
+                tr.ext_cc7.insert(sp, v.min(127));
+            }
+            for (sp, v) in tp.cc7_sp {
+                tr.ext_cc7.insert(sp.min(tr_max_sp), v.min(127));
+            }
+            tr.ext_cc11.clear();
+            for (plain, v) in tp.cc11 {
+                let sp = tr.plain_to_track_space(plain.min(max_space)).min(tr_max_sp);
+                tr.ext_cc11.insert(sp, v.min(127));
+            }
+            for (sp, v) in tp.cc11_sp {
+                tr.ext_cc11.insert(sp.min(tr_max_sp), v.min(127));
+            }
             tr.ext_titles = tp
                 .titles
                 .into_iter()
@@ -524,20 +537,40 @@ fn build_track_json(tr: &Track) -> Option<Value> {
         obj.insert("initial_cc11".to_string(), Value::Number(cc11.min(127).into()));
     }
     if !tr.ext_cc7.is_empty() {
-        let arr: Vec<Value> = tr
-            .ext_cc7
-            .iter()
-            .map(|(&sp, &v)| Value::Array(vec![sp.into(), v.min(127).into()]))
-            .collect();
-        obj.insert("cc7".to_string(), Value::Array(arr));
+        let mut anchor_arr: Vec<Value> = Vec::new();
+        let mut sub_arr: Vec<Value> = Vec::new();
+        for (&sp, &v) in &tr.ext_cc7 {
+            let plain = tr.track_space_to_plain(sp);
+            if tr.plain_to_track_space(plain) == sp {
+                anchor_arr.push(Value::Array(vec![plain.into(), v.min(127).into()]));
+            } else {
+                sub_arr.push(Value::Array(vec![sp.into(), v.min(127).into()]));
+            }
+        }
+        if !anchor_arr.is_empty() {
+            obj.insert("cc7".to_string(), Value::Array(anchor_arr));
+        }
+        if !sub_arr.is_empty() {
+            obj.insert("cc7_sp".to_string(), Value::Array(sub_arr));
+        }
     }
     if !tr.ext_cc11.is_empty() {
-        let arr: Vec<Value> = tr
-            .ext_cc11
-            .iter()
-            .map(|(&sp, &v)| Value::Array(vec![sp.into(), v.min(127).into()]))
-            .collect();
-        obj.insert("cc11".to_string(), Value::Array(arr));
+        let mut anchor_arr: Vec<Value> = Vec::new();
+        let mut sub_arr: Vec<Value> = Vec::new();
+        for (&sp, &v) in &tr.ext_cc11 {
+            let plain = tr.track_space_to_plain(sp);
+            if tr.plain_to_track_space(plain) == sp {
+                anchor_arr.push(Value::Array(vec![plain.into(), v.min(127).into()]));
+            } else {
+                sub_arr.push(Value::Array(vec![sp.into(), v.min(127).into()]));
+            }
+        }
+        if !anchor_arr.is_empty() {
+            obj.insert("cc11".to_string(), Value::Array(anchor_arr));
+        }
+        if !sub_arr.is_empty() {
+            obj.insert("cc11_sp".to_string(), Value::Array(sub_arr));
+        }
     }
     if !tr.ext_titles.is_empty() {
         let arr: Vec<Value> = tr
@@ -770,5 +803,49 @@ mod tests {
         assert_eq!(ext.tracks[&0].cc11.get(&32), Some(&80));
         assert_eq!(ext.tracks[&0].titles.get(&32).map(String::as_str), Some("Heavy"));
         assert_eq!(ext.tracks[&0].colors.get(&32).map(String::as_str), Some("#FF6B35"));
+    }
+
+    #[test]
+    fn roundtrip_atr_extended_cc() {
+        use crate::model::{AtrRatio, TrackSpace};
+        let mut song = Song::blank(16, 1);
+        let ratio = AtrRatio { den: 1, num: 3 };
+        let expanded = vec![
+            TrackSpace {
+                atr: Some(ratio),
+                ..TrackSpace::default()
+            };
+            15
+        ];
+        song.tracks[0].spaces.splice(0..5, expanded);
+        for i in 0..15 {
+            song.tracks[0].ext_cc7.insert(i, (i * 8) as u8);
+            song.tracks[0].ext_cc11.insert(i, (120 - i * 8) as u8);
+        }
+        let encoded = encode_comment_for_save(&song).unwrap();
+        let ext = extract(&encoded);
+        assert_eq!(ext.tracks[&0].cc7.len(), 5);
+        assert_eq!(ext.tracks[&0].cc7_sp.len(), 10);
+        assert_eq!(ext.tracks[&0].cc11.len(), 5);
+        assert_eq!(ext.tracks[&0].cc11_sp.len(), 10);
+        let mut reloaded = Song::blank(16, 1);
+        reloaded.tracks[0].spaces.splice(
+            0..5,
+            vec![
+                TrackSpace {
+                    atr: Some(ratio),
+                    ..TrackSpace::default()
+                };
+                15
+            ],
+        );
+        apply_to_song(&mut reloaded, ext);
+        for i in 0..15 {
+            assert_eq!(reloaded.tracks[0].ext_cc7.get(&i), Some(&((i * 8) as u8)));
+            assert_eq!(
+                reloaded.tracks[0].ext_cc11.get(&i),
+                Some(&((120 - i * 8) as u8))
+            );
+        }
     }
 }

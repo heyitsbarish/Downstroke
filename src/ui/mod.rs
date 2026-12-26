@@ -16,9 +16,10 @@ use crate::midi2tab::{
     convert_smf_to_song, inspect_smf_tracks, ConversionStatus, MidiImportSettings, MAX_RABIT_TRACKS,
 };
 use crate::model::{
-    string_effect_from_char, track_fx, track_instrument_emoji, InstrumentKind, Song, Track,
-    MUTED_STRING, STOPPED_STRING, STRING_EFFECTS,
+    string_effect_from_char, track_fx, track_instrument_emoji, track_instrument_name,
+    InstrumentKind, Song, Track, MUTED_STRING, STOPPED_STRING, STRING_EFFECTS,
 };
+use crate::musicxml_export::{suggest_track_mode, MusicXmlClef};
 use crate::rbt_ext::IntegrityStatus;
 use crate::tbt::{dump_tbt_debug_report, export_ascii_text, parse_tbt_file, write_tbt_file};
 use crate::theme::{AppOptions, ThemeColors};
@@ -451,6 +452,188 @@ impl RabitApp {
         }
     }
 
+    fn classify_dropped_file(path: &Path) -> Option<bool> {
+        // Returns Some(false) for .tbt, Some(true) for .mid/.midi, None for unsupported
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())?;
+        match ext.as_str() {
+            "tbt" => Some(false),
+            "mid" | "midi" => Some(true),
+            _ => None,
+        }
+    }
+
+    fn handle_dropped_files(&mut self, ctx: &Context) {
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        if dropped.is_empty() {
+            return;
+        }
+        bring_app_to_foreground(ctx);
+
+        let mut tbt_paths = Vec::new();
+        let mut midi_paths = Vec::new();
+        let mut unsupported_count = 0usize;
+
+        for file in dropped {
+            let Some(path) = file.path else {
+                unsupported_count += 1;
+                continue;
+            };
+            match Self::classify_dropped_file(&path) {
+                Some(false) => tbt_paths.push(path),
+                Some(true) => midi_paths.push(path),
+                None => unsupported_count += 1,
+            }
+        }
+
+        let had_supported = !tbt_paths.is_empty() || !midi_paths.is_empty();
+        for path in tbt_paths {
+            self.open_path(path);
+        }
+
+        if let Some(midi_path) = midi_paths.first().cloned() {
+            if !matches!(self.dialog, ActiveDialog::Error(_)) {
+                let file_name = midi_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "MIDI file".to_string());
+                self.dialog = ActiveDialog::ConfirmDroppedMidi {
+                    path: midi_path,
+                    file_name,
+                };
+            }
+            if midi_paths.len() > 1 {
+                self.current_editor_mut().status_notice = Some(format!(
+                    "Dropped {} MIDI files; prompting for the first one.",
+                    midi_paths.len()
+                ));
+            }
+        } else if !had_supported && unsupported_count > 0 {
+            self.current_editor_mut().status_notice = Some(
+                "Unsupported file type. Drop a .tbt, .mid, or .midi file.".to_string(),
+            );
+        }
+    }
+
+    fn render_drop_overlay(&self, ctx: &Context) {
+        let hovered = ctx.input(|i| i.raw.hovered_files.clone());
+        if hovered.is_empty() {
+            return;
+        }
+
+        let mut has_tbt = false;
+        let mut has_midi = false;
+        let mut has_unknown = false;
+        let mut has_unsupported = false;
+
+        for file in &hovered {
+            match file.path.as_deref() {
+                Some(path) => match Self::classify_dropped_file(path) {
+                    Some(false) => has_tbt = true,
+                    Some(true) => has_midi = true,
+                    None => has_unsupported = true,
+                },
+                None => has_unknown = true,
+            }
+        }
+
+        let colors = self.options.active_colors();
+        let bg_chrome = ThemeColors::c(colors.chrome_bg);
+        let surface = ThemeColors::c(colors.chrome_surface);
+        let accent_c = ThemeColors::c(colors.accent);
+        let text_fg = ThemeColors::c(colors.chrome_text);
+        let muted_fg = ThemeColors::contrast_fg_muted(colors.chrome_surface);
+        let warn_c = Color32::from_rgb(245, 158, 11);
+
+        let (glyph, title, subtitle, tint) = if has_tbt && has_midi {
+            (
+                icon::FOLDER_OPEN,
+                "Drop files to open or import",
+                ".tbt opens directly; .mid/.midi prompts where to import",
+                accent_c,
+            )
+        } else if has_tbt {
+            (
+                icon::FOLDER_OPEN,
+                "Drop .tbt file to open",
+                "Opens in a new tab or switches if already open",
+                accent_c,
+            )
+        } else if has_midi {
+            (
+                icon::MUSIC_NOTES,
+                "Drop MIDI file to import",
+                "Choose whether to import as a new song or into the current song",
+                accent_c,
+            )
+        } else if has_unknown {
+            (
+                icon::FOLDER_OPEN,
+                "Drop file to open or import",
+                "Supports .tbt, .mid, and .midi files",
+                accent_c,
+            )
+        } else if has_unsupported {
+            (
+                icon::WARNING,
+                "Unsupported file type",
+                "Drop a .tbt, .mid, or .midi file",
+                warn_c,
+            )
+        } else {
+            return;
+        };
+
+        let screen = ctx.screen_rect();
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::new("rabit_drop_overlay"),
+        ));
+        painter.rect_filled(
+            screen,
+            CornerRadius::ZERO,
+            Color32::from_rgba_unmultiplied(bg_chrome.r(), bg_chrome.g(), bg_chrome.b(), 196),
+        );
+        painter.rect_stroke(
+            screen.shrink(14.0),
+            CornerRadius::same(12),
+            Stroke::new(2.0_f32, tint),
+            StrokeKind::Inside,
+        );
+
+        let card = Rect::from_center_size(screen.center(), Vec2::new(410.0, 128.0));
+        painter.rect_filled(card, CornerRadius::same(12), surface);
+        painter.rect_stroke(
+            card,
+            CornerRadius::same(12),
+            Stroke::new(1.5_f32, tint),
+            StrokeKind::Inside,
+        );
+        painter.text(
+            Pos2::new(card.center().x, card.top() + 34.0),
+            Align2::CENTER_CENTER,
+            glyph,
+            FontId::proportional(28.0),
+            tint,
+        );
+        painter.text(
+            Pos2::new(card.center().x, card.top() + 70.0),
+            Align2::CENTER_CENTER,
+            title,
+            FontId::proportional(17.0),
+            text_fg,
+        );
+        painter.text(
+            Pos2::new(card.center().x, card.top() + 97.0),
+            Align2::CENTER_CENTER,
+            subtitle,
+            FontId::proportional(12.0),
+            muted_fg,
+        );
+    }
+
     fn import_midi_as_new_song(&mut self) {
         let Some(path) = rfd::FileDialog::new()
             .add_filter("MIDI Files", &["mid", "midi"])
@@ -458,6 +641,10 @@ impl RabitApp {
         else {
             return;
         };
+        self.import_midi_as_new_song_from_path(path);
+    }
+
+    fn import_midi_as_new_song_from_path(&mut self, path: PathBuf) {
         let bytes = match std::fs::read(&path) {
             Ok(b) => b,
             Err(e) => {
@@ -513,6 +700,10 @@ impl RabitApp {
         else {
             return;
         };
+        self.import_midi_to_current_song_from_path(path);
+    }
+
+    fn import_midi_to_current_song_from_path(&mut self, path: PathBuf) {
         let bytes = match std::fs::read(&path) {
             Ok(b) => b,
             Err(e) => {
@@ -1005,20 +1196,20 @@ impl RabitApp {
             let plain = tr.track_space_to_plain(sp);
             ext_cc7_val = tr
                 .ext_cc7
-                .range(..=plain)
+                .range(..=sp)
                 .next_back()
                 .map(|(_, &v)| v.min(127))
                 .or(tr.initial_cc7.map(|v| v.min(127)))
                 .unwrap_or(127);
-            en_ext_cc7 = tr.ext_cc7.contains_key(&plain);
+            en_ext_cc7 = tr.ext_cc7.contains_key(&sp);
             ext_cc11_val = tr
                 .ext_cc11
-                .range(..=plain)
+                .range(..=sp)
                 .next_back()
                 .map(|(_, &v)| v.min(127))
                 .or(tr.initial_cc11.map(|v| v.min(127)))
                 .unwrap_or(127);
-            en_ext_cc11 = tr.ext_cc11.contains_key(&plain);
+            en_ext_cc11 = tr.ext_cc11.contains_key(&sp);
             if let Some(t) = tr.ext_titles.get(&plain) {
                 en_ext_title = true;
                 ext_title_val = t.clone();
@@ -2144,28 +2335,76 @@ impl RabitApp {
                 }
             }
             ui.separator();
-            if ui.button("Export Standard MIDI (.mid)...").clicked() {
-                let default_file_name = default_midi_export_name(self.current_doc());
-                self.dialog = ActiveDialog::ExportMidi {
-                    all_tracks: true,
-                    include_muted: true,
-                    include_bank_selects: self.options.enable_bank_selection,
-                    include_repeats: true,
-                    default_file_name,
-                };
-                ui.close_menu();
-            }
-            if ui.button("Export ASCII Text (.txt)...").clicked() {
-                let indices: Vec<usize> = (0..self.current_editor().song.tracks.len()).collect();
-                let preview = export_ascii_text(&self.current_editor().song, 80, true, &indices);
-                self.dialog = ActiveDialog::ExportText {
-                    all_tracks: true,
-                    line_width: 80,
-                    break_at_bar: true,
-                    preview,
-                };
-                ui.close_menu();
-            }
+            ui.menu_button("Export...", |ui| {
+                if ui.button("Standard MIDI (.mid)...").clicked() {
+                    let default_file_name = default_midi_export_name(self.current_doc());
+                    let song = &self.current_editor().song;
+                    let ch_map = song.compute_midi_channel_map();
+                    let track_names = song
+                        .tracks
+                        .iter()
+                        .enumerate()
+                        .map(|(i, tr)| {
+                            if let Some(t) = tr
+                                .ext_title
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                t.to_string()
+                            } else {
+                                let is_ch10 = ch_map.get(i).copied() == Some(9);
+                                track_instrument_name(tr, is_ch10).to_string()
+                            }
+                        })
+                        .collect();
+                    self.dialog = ActiveDialog::ExportMidi {
+                        all_tracks: true,
+                        include_muted: true,
+                        include_bank_selects: self.options.enable_bank_selection,
+                        include_repeats: true,
+                        default_file_name,
+                        track_names,
+                    };
+                    ui.close_menu();
+                }
+                if ui.button("MusicXML (.musicxml)...").clicked() {
+                    let default_file_name = default_musicxml_export_name(self.current_doc());
+                    let song = &self.current_editor().song;
+                    let ch_map = song.compute_midi_channel_map();
+                    let track_modes = song
+                        .tracks
+                        .iter()
+                        .enumerate()
+                        .map(|(i, tr)| {
+                            let is_ch10 = ch_map.get(i).copied() == Some(9);
+                            suggest_track_mode(tr, is_ch10)
+                        })
+                        .collect();
+                    let track_count = song.tracks.len();
+                    self.dialog = ActiveDialog::ExportMusicXml {
+                        selected_tracks: vec![true; track_count],
+                        include_muted: true,
+                        include_repeats: true,
+                        default_file_name,
+                        track_modes,
+                        track_clefs: vec![MusicXmlClef::Auto; track_count],
+                        track_octave_shifts: vec![0; track_count],
+                    };
+                    ui.close_menu();
+                }
+                if ui.button("ASCII Text (.txt)...").clicked() {
+                    let indices: Vec<usize> = (0..self.current_editor().song.tracks.len()).collect();
+                    let preview = export_ascii_text(&self.current_editor().song, 80, true, &indices);
+                    self.dialog = ActiveDialog::ExportText {
+                        all_tracks: true,
+                        line_width: 80,
+                        break_at_bar: true,
+                        preview,
+                    };
+                    ui.close_menu();
+                }
+            });
             ui.separator();
             if ui.button(format!("Options... ({mod_key}+,)")).clicked() {
                 self.dialog = ActiveDialog::Options {
@@ -3061,6 +3300,8 @@ impl eframe::App for RabitApp {
                 }
             }
         }
+
+        self.handle_dropped_files(ctx);
 
         if self.last_theme_name != self.options.active_theme_name {
             apply_theme_to_egui(ctx, &self.options.active_colors());
@@ -5062,7 +5303,16 @@ impl eframe::App for RabitApp {
                     }
                 }
             }
+            DialogAction::ImportDroppedMidi { path, as_new_song } => {
+                if as_new_song {
+                    self.import_midi_as_new_song_from_path(path);
+                } else {
+                    self.import_midi_to_current_song_from_path(path);
+                }
+            }
         }
+
+        self.render_drop_overlay(ctx);
 
         if !is_maximized && !cfg!(target_os = "macos") {
             let fg_painter = ctx.layer_painter(egui::LayerId::new(
@@ -6489,7 +6739,7 @@ impl LogoAnim {
     }
 }
 
-fn default_midi_export_name(doc: &TabDocument) -> String {
+fn default_export_name(doc: &TabDocument, ext: &str) -> String {
     let stem = if let Some(p) = &doc.editor.file_path {
         p.file_stem()
             .map(|n| n.to_string_lossy().into_owned())
@@ -6517,10 +6767,18 @@ fn default_midi_export_name(doc: &TabDocument) -> String {
         .collect();
     let trimmed = sanitized.trim();
     if trimmed.is_empty() {
-        "song.mid".to_string()
+        format!("song.{ext}")
     } else {
-        format!("{trimmed}.mid")
+        format!("{trimmed}.{ext}")
     }
+}
+
+fn default_midi_export_name(doc: &TabDocument) -> String {
+    default_export_name(doc, "mid")
+}
+
+fn default_musicxml_export_name(doc: &TabDocument) -> String {
+    default_export_name(doc, "musicxml")
 }
 
 fn fmt_mmss(ms: u64) -> String {

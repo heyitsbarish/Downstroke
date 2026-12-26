@@ -653,9 +653,9 @@ impl EditorState {
                     tr.spaces[sp].top_text = None;
                     tr.spaces[sp].bottom_text = None;
                     tr.track_effects.remove(&sp);
+                    tr.ext_cc7.remove(&sp);
+                    tr.ext_cc11.remove(&sp);
                     let plain = tr.track_space_to_plain(sp);
-                    tr.ext_cc7.remove(&plain);
-                    tr.ext_cc11.remove(&plain);
                     tr.ext_titles.remove(&plain);
                     tr.ext_colors.remove(&plain);
                 }
@@ -684,6 +684,26 @@ impl EditorState {
                                 }
                             }
                             tr.track_effects = next_fx;
+                            let mut next_cc7 = BTreeMap::new();
+                            for (&sp, &val) in &tr.ext_cc7 {
+                                if sp < s0 {
+                                    next_cc7.insert(sp, val);
+                                } else if sp > s1 {
+                                    let moved = (sp as isize + delta).max(0) as usize;
+                                    next_cc7.insert(moved, val);
+                                }
+                            }
+                            tr.ext_cc7 = next_cc7;
+                            let mut next_cc11 = BTreeMap::new();
+                            for (&sp, &val) in &tr.ext_cc11 {
+                                if sp < s0 {
+                                    next_cc11.insert(sp, val);
+                                } else if sp > s1 {
+                                    let moved = (sp as isize + delta).max(0) as usize;
+                                    next_cc11.insert(moved, val);
+                                }
+                            }
+                            tr.ext_cc11 = next_cc11;
                         }
                     }
                 }
@@ -715,7 +735,8 @@ impl EditorState {
         let logical = Self::visual_to_logical(tr, self.cursor.visual_string);
         self.push_undo();
         let sp = &mut self.song.tracks[self.cursor.track_idx].spaces[self.cursor.space_idx];
-        if sp.effects[logical] != 0 && sp.notes[logical] != 0 && is_backspace {
+        let is_soft = sp.effects[logical] == 0x28;
+        if sp.effects[logical] != 0 && sp.notes[logical] != 0 && (is_backspace || is_soft) {
             sp.effects[logical] = 0;
         } else {
             sp.notes[logical] = 0;
@@ -743,7 +764,8 @@ impl EditorState {
                     .min(tr.spaces.len().saturating_sub(1));
                 if (s0..=s1).any(|sp| {
                     let plain = tr.track_space_to_plain(sp);
-                    tr.track_effects.contains_key(&sp) || tr.ext_has_any_event_at(plain)
+                    let plain_anchor = (tr.plain_to_track_space(plain) == sp).then_some(plain);
+                    tr.track_effects.contains_key(&sp) || tr.ext_has_any_event_at(sp, plain_anchor)
                 }) {
                     any_fx = true;
                     break;
@@ -761,11 +783,13 @@ impl EditorState {
                     .min(tr.spaces.len().saturating_sub(1));
                 for sp in s0..=s1 {
                     tr.track_effects.remove(&sp);
+                    tr.ext_cc7.remove(&sp);
+                    tr.ext_cc11.remove(&sp);
                     let plain = tr.track_space_to_plain(sp);
-                    tr.ext_cc7.remove(&plain);
-                    tr.ext_cc11.remove(&plain);
-                    tr.ext_titles.remove(&plain);
-                    tr.ext_colors.remove(&plain);
+                    if tr.plain_to_track_space(plain) == sp {
+                        tr.ext_titles.remove(&plain);
+                        tr.ext_colors.remove(&plain);
+                    }
                 }
             }
             self.status_notice = Some("Cleared track effects in selection.".to_string());
@@ -774,24 +798,29 @@ impl EditorState {
 
         let ti = self.cursor.track_idx;
         let sp = self.cursor.space_idx;
-        let plain_at_cursor = self
+        let (plain_at_cursor, plain_anchor) = self
             .song
             .tracks
             .get(ti)
-            .map_or(0, |t| t.track_space_to_plain(sp));
+            .map_or((0, None), |t| {
+                let p = t.track_space_to_plain(sp);
+                (p, (t.plain_to_track_space(p) == sp).then_some(p))
+            });
         if self
             .song
             .tracks
             .get(ti)
-            .is_some_and(|t| t.track_effects.contains_key(&sp) || t.ext_has_any_event_at(plain_at_cursor))
+            .is_some_and(|t| t.track_effects.contains_key(&sp) || t.ext_has_any_event_at(sp, plain_anchor))
         {
             self.push_undo();
             let tr = &mut self.song.tracks[ti];
             tr.track_effects.remove(&sp);
-            tr.ext_cc7.remove(&plain_at_cursor);
-            tr.ext_cc11.remove(&plain_at_cursor);
-            tr.ext_titles.remove(&plain_at_cursor);
-            tr.ext_colors.remove(&plain_at_cursor);
+            tr.ext_cc7.remove(&sp);
+            tr.ext_cc11.remove(&sp);
+            if plain_anchor.is_some() {
+                tr.ext_titles.remove(&plain_at_cursor);
+                tr.ext_colors.remove(&plain_at_cursor);
+            }
             self.status_notice = Some("Cleared track effects at cursor.".to_string());
         } else {
             self.status_notice = Some("No track effects at cursor.".to_string());
@@ -1056,6 +1085,24 @@ impl EditorState {
                     }
                 }
                 tr.track_effects = new_fx;
+                let mut new_cc7 = BTreeMap::new();
+                for (&sp, &val) in &tr.ext_cc7 {
+                    if sp < start {
+                        new_cc7.insert(sp, val);
+                    } else if sp + 1 < len {
+                        new_cc7.insert(sp + 1, val);
+                    }
+                }
+                tr.ext_cc7 = new_cc7;
+                let mut new_cc11 = BTreeMap::new();
+                for (&sp, &val) in &tr.ext_cc11 {
+                    if sp < start {
+                        new_cc11.insert(sp, val);
+                    } else if sp + 1 < len {
+                        new_cc11.insert(sp + 1, val);
+                    }
+                }
+                tr.ext_cc11 = new_cc11;
                 tr.shift_ext_events(plain_start, 1);
             } else if start + 1 < len {
                 let plain_start = tr.track_space_to_plain(start);
@@ -1070,6 +1117,24 @@ impl EditorState {
                     }
                 }
                 tr.track_effects = new_fx;
+                let mut new_cc7 = BTreeMap::new();
+                for (&sp, &val) in &tr.ext_cc7 {
+                    if sp < start {
+                        new_cc7.insert(sp, val);
+                    } else if sp > start {
+                        new_cc7.insert(sp - 1, val);
+                    }
+                }
+                tr.ext_cc7 = new_cc7;
+                let mut new_cc11 = BTreeMap::new();
+                for (&sp, &val) in &tr.ext_cc11 {
+                    if sp < start {
+                        new_cc11.insert(sp, val);
+                    } else if sp > start {
+                        new_cc11.insert(sp - 1, val);
+                    }
+                }
+                tr.ext_cc11 = new_cc11;
                 tr.shift_ext_events(plain_start, -1);
             }
         }
@@ -1170,8 +1235,9 @@ impl EditorState {
                     }
                 }
             }
-            dup_ext(&mut tr.ext_cc7, bar_start, bar_end, bar_len);
-            dup_ext(&mut tr.ext_cc11, bar_start, bar_end, bar_len);
+            // Volume and expression are track-space indexed; titles and colors are plain-space.
+            dup_ext(&mut tr.ext_cc7, s0, s1, slice_len);
+            dup_ext(&mut tr.ext_cc11, s0, s1, slice_len);
             dup_ext(&mut tr.ext_titles, bar_start, bar_end, bar_len);
             dup_ext(&mut tr.ext_colors, bar_start, bar_end, bar_len);
         }
@@ -1213,15 +1279,15 @@ impl EditorState {
             }
             let src_p = tr_mut.track_space_to_plain(s0 + offset);
             let dst_p = tr_mut.track_space_to_plain(dst0 + offset);
-            if let Some(&v) = tr_mut.ext_cc7.get(&src_p) {
-                copied_c7.push((dst_p, v));
+            if let Some(&v) = tr_mut.ext_cc7.get(&(s0 + offset)) {
+                copied_c7.push((dst0 + offset, v));
             } else {
-                tr_mut.ext_cc7.remove(&dst_p);
+                tr_mut.ext_cc7.remove(&(dst0 + offset));
             }
-            if let Some(&v) = tr_mut.ext_cc11.get(&src_p) {
-                copied_c11.push((dst_p, v));
+            if let Some(&v) = tr_mut.ext_cc11.get(&(s0 + offset)) {
+                copied_c11.push((dst0 + offset, v));
             } else {
-                tr_mut.ext_cc11.remove(&dst_p);
+                tr_mut.ext_cc11.remove(&(dst0 + offset));
             }
             if let Some(s) = tr_mut.ext_titles.get(&src_p) {
                 copied_titles.push((dst_p, s.clone()));
@@ -1333,13 +1399,13 @@ impl EditorState {
                     if let Some(list) = tr.track_effects.get(&sp) {
                         fx_map.insert(sp - ts0, list.clone());
                     }
-                    let plain = tr.track_space_to_plain(sp);
-                    if let Some(&v) = tr.ext_cc7.get(&plain) {
+                    if let Some(&v) = tr.ext_cc7.get(&sp) {
                         c7_map.insert(sp - ts0, v);
                     }
-                    if let Some(&v) = tr.ext_cc11.get(&plain) {
+                    if let Some(&v) = tr.ext_cc11.get(&sp) {
                         c11_map.insert(sp - ts0, v);
                     }
+                    let plain = tr.track_space_to_plain(sp);
                     if let Some(s) = tr.ext_titles.get(&plain) {
                         t_map.insert(sp - ts0, s.clone());
                     }
@@ -1387,9 +1453,9 @@ impl EditorState {
                         tr_mut.spaces[sp].top_text = None;
                         tr_mut.spaces[sp].bottom_text = None;
                         tr_mut.track_effects.remove(&sp);
+                        tr_mut.ext_cc7.remove(&sp);
+                        tr_mut.ext_cc11.remove(&sp);
                         let plain = tr_mut.track_space_to_plain(sp);
-                        tr_mut.ext_cc7.remove(&plain);
-                        tr_mut.ext_cc11.remove(&plain);
                         tr_mut.ext_titles.remove(&plain);
                         tr_mut.ext_colors.remove(&plain);
                     }
@@ -1494,17 +1560,17 @@ impl EditorState {
                     } else {
                         tr.track_effects.remove(&dst);
                     }
-                    let dst_plain = tr.track_space_to_plain(dst);
                     if let Some(&v) = slice.ext_cc7.get(&i) {
-                        tr.ext_cc7.insert(dst_plain, v);
+                        tr.ext_cc7.insert(dst, v);
                     } else {
-                        tr.ext_cc7.remove(&dst_plain);
+                        tr.ext_cc7.remove(&dst);
                     }
                     if let Some(&v) = slice.ext_cc11.get(&i) {
-                        tr.ext_cc11.insert(dst_plain, v);
+                        tr.ext_cc11.insert(dst, v);
                     } else {
-                        tr.ext_cc11.remove(&dst_plain);
+                        tr.ext_cc11.remove(&dst);
                     }
+                    let dst_plain = tr.track_space_to_plain(dst);
                     if let Some(s) = slice.ext_titles.get(&i) {
                         tr.ext_titles.insert(dst_plain, s.clone());
                     } else {
@@ -1537,17 +1603,17 @@ impl EditorState {
                 } else {
                     tr.track_effects.remove(&dst);
                 }
-                let dst_plain = tr.track_space_to_plain(dst);
                 if let Some(&v) = slice.ext_cc7.get(&i) {
-                    tr.ext_cc7.insert(dst_plain, v);
+                    tr.ext_cc7.insert(dst, v);
                 } else {
-                    tr.ext_cc7.remove(&dst_plain);
+                    tr.ext_cc7.remove(&dst);
                 }
                 if let Some(&v) = slice.ext_cc11.get(&i) {
-                    tr.ext_cc11.insert(dst_plain, v);
+                    tr.ext_cc11.insert(dst, v);
                 } else {
-                    tr.ext_cc11.remove(&dst_plain);
+                    tr.ext_cc11.remove(&dst);
                 }
+                let dst_plain = tr.track_space_to_plain(dst);
                 if let Some(s) = slice.ext_titles.get(&i) {
                     tr.ext_titles.insert(dst_plain, s.clone());
                 } else {
@@ -1689,17 +1755,17 @@ impl EditorState {
                 } else {
                     tr.track_effects.remove(&dst);
                 }
-                let dst_plain = tr.track_space_to_plain(dst);
                 if let Some(&v) = slice.ext_cc7.get(&i) {
-                    tr.ext_cc7.insert(dst_plain, v);
+                    tr.ext_cc7.insert(dst, v);
                 } else {
-                    tr.ext_cc7.remove(&dst_plain);
+                    tr.ext_cc7.remove(&dst);
                 }
                 if let Some(&v) = slice.ext_cc11.get(&i) {
-                    tr.ext_cc11.insert(dst_plain, v);
+                    tr.ext_cc11.insert(dst, v);
                 } else {
-                    tr.ext_cc11.remove(&dst_plain);
+                    tr.ext_cc11.remove(&dst);
                 }
+                let dst_plain = tr.track_space_to_plain(dst);
                 if let Some(s) = slice.ext_titles.get(&i) {
                     tr.ext_titles.insert(dst_plain, s.clone());
                 } else {
@@ -1994,6 +2060,30 @@ impl EditorState {
                 }
             }
             tr_mut.track_effects = next_fx;
+            let mut next_cc7 = BTreeMap::new();
+            for (&sp, &val) in &tr_mut.ext_cc7 {
+                if sp < start_idx {
+                    next_cc7.insert(sp, val);
+                } else if sp >= splice_end {
+                    let moved = (sp as isize + delta).max(0) as usize;
+                    next_cc7.insert(moved, val);
+                } else if (sp - start_idx) < target_count {
+                    next_cc7.insert(sp, val);
+                }
+            }
+            tr_mut.ext_cc7 = next_cc7;
+            let mut next_cc11 = BTreeMap::new();
+            for (&sp, &val) in &tr_mut.ext_cc11 {
+                if sp < start_idx {
+                    next_cc11.insert(sp, val);
+                } else if sp >= splice_end {
+                    let moved = (sp as isize + delta).max(0) as usize;
+                    next_cc11.insert(moved, val);
+                } else if (sp - start_idx) < target_count {
+                    next_cc11.insert(sp, val);
+                }
+            }
+            tr_mut.ext_cc11 = next_cc11;
         }
 
         self.selection = None;
@@ -2091,6 +2181,30 @@ impl EditorState {
                 }
             }
             tr_mut.track_effects = next_fx;
+            let mut next_cc7 = BTreeMap::new();
+            for (&sp, &val) in &tr_mut.ext_cc7 {
+                if sp < s {
+                    next_cc7.insert(sp, val);
+                } else if sp > e {
+                    let moved = (sp as isize + delta).max(0) as usize;
+                    next_cc7.insert(moved, val);
+                } else if (sp - s) < restored_count {
+                    next_cc7.insert(sp, val);
+                }
+            }
+            tr_mut.ext_cc7 = next_cc7;
+            let mut next_cc11 = BTreeMap::new();
+            for (&sp, &val) in &tr_mut.ext_cc11 {
+                if sp < s {
+                    next_cc11.insert(sp, val);
+                } else if sp > e {
+                    let moved = (sp as isize + delta).max(0) as usize;
+                    next_cc11.insert(moved, val);
+                } else if (sp - s) < restored_count {
+                    next_cc11.insert(sp, val);
+                }
+            }
+            tr_mut.ext_cc11 = next_cc11;
         }
 
         self.selection = None;
@@ -2653,6 +2767,24 @@ impl EditorState {
                     }
                 }
                 tr.track_effects = next_fx;
+                let mut next_cc7 = BTreeMap::new();
+                for (&sp, &val) in &tr.ext_cc7 {
+                    if sp < s0 {
+                        next_cc7.insert(sp, val);
+                    } else {
+                        next_cc7.insert(sp + added_plain, val);
+                    }
+                }
+                tr.ext_cc7 = next_cc7;
+                let mut next_cc11 = BTreeMap::new();
+                for (&sp, &val) in &tr.ext_cc11 {
+                    if sp < s0 {
+                        next_cc11.insert(sp, val);
+                    } else {
+                        next_cc11.insert(sp + added_plain, val);
+                    }
+                }
+                tr.ext_cc11 = next_cc11;
                 tr.shift_ext_events(cur_bar_start, added_plain as isize);
             }
         }
@@ -2727,9 +2859,7 @@ impl EditorState {
 
             let mut used = false;
             for (ti, tr) in self.song.tracks.iter().enumerate() {
-                if tr.ext_cc7.range(b_start..b_end).next().is_some()
-                    || tr.ext_cc11.range(b_start..b_end).next().is_some()
-                    || tr.ext_titles.range(b_start..b_end).next().is_some()
+                if tr.ext_titles.range(b_start..b_end).next().is_some()
                     || tr.ext_colors.range(b_start..b_end).next().is_some()
                 {
                     used = true;
@@ -2746,7 +2876,10 @@ impl EditorState {
                     used = true;
                     break;
                 }
-                if tr.track_effects.range(s0..s1).next().is_some() {
+                if tr.track_effects.range(s0..s1).next().is_some()
+                    || tr.ext_cc7.range(s0..s1).next().is_some()
+                    || tr.ext_cc11.range(s0..s1).next().is_some()
+                {
                     used = true;
                     break;
                 }
@@ -2803,8 +2936,8 @@ impl EditorState {
             let cut_sp = tr.plain_to_track_space(crop_start).min(tr.spaces.len());
             tr.spaces.truncate(cut_sp);
             tr.track_effects.retain(|&sp, _| sp < cut_sp);
-            tr.ext_cc7.retain(|&p, _| p < crop_start);
-            tr.ext_cc11.retain(|&p, _| p < crop_start);
+            tr.ext_cc7.retain(|&sp, _| sp < cut_sp);
+            tr.ext_cc11.retain(|&sp, _| sp < cut_sp);
             tr.ext_titles.retain(|&p, _| p < crop_start);
             tr.ext_colors.retain(|&p, _| p < crop_start);
         }
@@ -2924,8 +3057,8 @@ impl EditorState {
                     }
                 }
                 let plain = tr.track_space_to_plain(sp);
-                if (effect_ids.contains(&track_fx::EXT_CC7) && tr.ext_cc7.contains_key(&plain))
-                    || (effect_ids.contains(&track_fx::EXT_CC11) && tr.ext_cc11.contains_key(&plain))
+                if (effect_ids.contains(&track_fx::EXT_CC7) && tr.ext_cc7.contains_key(&sp))
+                    || (effect_ids.contains(&track_fx::EXT_CC11) && tr.ext_cc11.contains_key(&sp))
                     || (effect_ids.contains(&track_fx::EXT_TITLE) && tr.ext_titles.contains_key(&plain))
                     || (effect_ids.contains(&track_fx::EXT_COLOR) && tr.ext_colors.contains_key(&plain))
                 {
@@ -2969,10 +3102,10 @@ impl EditorState {
                 }
                 let plain = tr.track_space_to_plain(sp);
                 if effect_ids.contains(&track_fx::EXT_CC7) {
-                    tr.ext_cc7.remove(&plain);
+                    tr.ext_cc7.remove(&sp);
                 }
                 if effect_ids.contains(&track_fx::EXT_CC11) {
-                    tr.ext_cc11.remove(&plain);
+                    tr.ext_cc11.remove(&sp);
                 }
                 if effect_ids.contains(&track_fx::EXT_TITLE) {
                     tr.ext_titles.remove(&plain);
@@ -3082,6 +3215,36 @@ impl EditorState {
                     }
                 }
                 tr.track_effects = next_fx;
+                let mut next_cc7 = BTreeMap::new();
+                let overwrite_cc7 = effect_ids.contains(&track_fx::EXT_CC7);
+                for (&sp, &val) in &tr.ext_cc7 {
+                    if sp < s0 {
+                        next_cc7.insert(sp, val);
+                    } else if sp <= s1 {
+                        if !overwrite_cc7 {
+                            next_cc7.insert(s0 + (sp - s0) * m, val);
+                        }
+                    } else {
+                        let moved = (sp as isize + delta).max(0) as usize;
+                        next_cc7.insert(moved, val);
+                    }
+                }
+                tr.ext_cc7 = next_cc7;
+                let mut next_cc11 = BTreeMap::new();
+                let overwrite_cc11 = effect_ids.contains(&track_fx::EXT_CC11);
+                for (&sp, &val) in &tr.ext_cc11 {
+                    if sp < s0 {
+                        next_cc11.insert(sp, val);
+                    } else if sp <= s1 {
+                        if !overwrite_cc11 {
+                            next_cc11.insert(s0 + (sp - s0) * m, val);
+                        }
+                    } else {
+                        let moved = (sp as isize + delta).max(0) as usize;
+                        next_cc11.insert(moved, val);
+                    }
+                }
+                tr.ext_cc11 = next_cc11;
                 new_len
             } else {
                 for sp in s0..=s1 {
@@ -3094,12 +3257,11 @@ impl EditorState {
                     if remove_key {
                         tr.track_effects.remove(&sp);
                     }
-                    let plain = tr.track_space_to_plain(sp);
                     if effect_ids.contains(&track_fx::EXT_CC7) {
-                        tr.ext_cc7.remove(&plain);
+                        tr.ext_cc7.remove(&sp);
                     }
                     if effect_ids.contains(&track_fx::EXT_CC11) {
-                        tr.ext_cc11.remove(&plain);
+                        tr.ext_cc11.remove(&sp);
                     }
                 }
                 s1 - s0 + 1
@@ -3134,14 +3296,13 @@ impl EditorState {
                         clamped as u16
                     };
                     let target_sp = s0 + i;
-                    let target_plain = tr.track_space_to_plain(target_sp);
                     let mut wrote_any = false;
                     for &id in effect_ids {
                         if id == track_fx::EXT_CC7 {
-                            tr.ext_cc7.insert(target_plain, clamped.clamp(0, 127) as u8);
+                            tr.ext_cc7.insert(target_sp, clamped.clamp(0, 127) as u8);
                             wrote_any = true;
                         } else if id == track_fx::EXT_CC11 {
-                            tr.ext_cc11.insert(target_plain, clamped.clamp(0, 127) as u8);
+                            tr.ext_cc11.insert(target_sp, clamped.clamp(0, 127) as u8);
                             wrote_any = true;
                         } else {
                             tr.track_effects
@@ -3331,4 +3492,44 @@ pub fn create_showcase_song() -> Song {
     song.tracks.push(drums);
 
     song
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{AtrRatio, TrackSpace};
+
+    /// Volume and expression events follow track spaces, which differ from plain
+    /// spaces after an alternate-time region.
+    fn editor_with_triplet_bar() -> EditorState {
+        let mut ed = EditorState::new();
+        ed.load_song(Song::blank(4, 3), None);
+        // Bar 1 holds a 3:2 triplet region: 4 plain spaces become 6 track spaces.
+        let triplet = TrackSpace { atr: Some(AtrRatio { den: 2, num: 3 }), ..TrackSpace::default() };
+        ed.song.tracks[0].spaces.splice(0..4, vec![triplet; 6]);
+        ed.cursor.track_idx = 0;
+        ed.cursor.space_idx = 6; // first space of bar 2
+        ed.song.tracks[0].ext_cc7.insert(5, 50); // last triplet space of bar 1
+        ed.song.tracks[0].ext_cc7.insert(7, 70); // bar 2
+        ed.song.tracks[0].ext_cc11.insert(10, 100); // bar 3
+        ed
+    }
+
+    #[test]
+    fn duplicate_bar_keeps_volume_events_in_place() {
+        let mut ed = editor_with_triplet_bar();
+        ed.duplicate_current_bar();
+        let tr = &ed.song.tracks[0];
+        assert_eq!(tr.ext_cc7, BTreeMap::from([(5, 50), (7, 70), (11, 70)]));
+        assert_eq!(tr.ext_cc11, BTreeMap::from([(14, 100)]));
+    }
+
+    #[test]
+    fn paste_bar_into_next_copies_volume_events() {
+        let mut ed = editor_with_triplet_bar();
+        ed.paste_bar_into_next();
+        let tr = &ed.song.tracks[0];
+        assert_eq!(tr.ext_cc7, BTreeMap::from([(5, 50), (7, 70), (11, 70)]));
+        assert!(tr.ext_cc11.is_empty());
+    }
 }

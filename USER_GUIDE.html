@@ -486,7 +486,7 @@
 <body>
 
 <div class="mobile-bar">
-  <strong>Rabit v1.2.8 User Guide</strong>
+  <strong>Rabit v1.2.10 User Guide</strong>
   <button class="theme-btn" type="button" id="menuToggle">Sections</button>
 </div>
 
@@ -497,7 +497,7 @@
         <div class="brand-badge">R</div>
         <div>
           <h1>Rabit User Guide</h1>
-          <small>v1.2.8 &middot; Tablature &amp; MIDI</small>
+          <small>v1.2.10 &middot; Tablature &amp; MIDI</small>
         </div>
       </div>
       <button class="theme-btn" type="button" id="themeToggle" title="Toggle Light/Dark Mode">Theme</button>
@@ -967,10 +967,12 @@
 
       <h3>Importing &amp; Exporting Files</h3>
       <ul>
+        <li><strong>Drag &amp; Drop:</strong> Drop a <code>.tbt</code> file onto the Rabit window to open it directly (or switch to it if already open). Drop a <code>.mid</code> / <code>.midi</code> file to choose between importing it as a <strong>New Song</strong> or into the <strong>Current Song</strong> (opening the track mapper window).</li>
         <li><strong>Import MIDI... &rarr; As a new song...:</strong> Converts a Standard MIDI (<code>.mid</code> / <code>.midi</code>) file directly into a new blank song using your <strong>Options &rarr; MIDI Import</strong> preferences (including 7-string drum tracks for percussion, Free-Form 7-string tuning for wide-range/non-guitar tracks, non-ringing detection, and automatic Alternate-Time Region detection such as triplets <code>3:2</code>, dotted tuplets, and 32nd-note subdivisions <code>2:1</code>), chronological tempo/time-signature bar lines, and optional conversion notices if fret limits or polyphony required adjustment.</li>
         <li><strong>Import MIDI... &rarr; To current song...:</strong> Opens a dual-pane track mapper listing each active MIDI track (including split channels for Type 0 files). Map each checked stream to <code>(Nothing)</code>, a compatible existing track (either replacing from the start or inserting at the current cursor), or <strong>New Track...</strong> (opening Track Properties to pick instrument, tuning, and playback settings within Rabit's 16-track limit). Drum tracks can only map to Drum tracks, and each existing track can hold at most one MIDI stream at a time. Toggle <strong>FX</strong> per track to import MIDI tempo, instrument, controller, and pitch-bend changes.</li>
-        <li><strong>Export Standard MIDI (<code>.mid</code>):</strong> Export all tracks or just the current track (defaulting to the song's filename), with checkboxes for muted string events, Bank Select (CC0), and <strong>Include repeats</strong>.</li>
-        <li><strong>Export ASCII Text (<code>.txt</code>):</strong> Live-preview ASCII tablature with configurable line width (<code>40</code>–<code>140</code>), bar-line wrapping, one-click clipboard copy, and <code>.txt</code> file saving.</li>
+        <li><strong>Export... &rarr; Standard MIDI (<code>.mid</code>):</strong> Export all tracks or just the current track (defaulting to the song's filename), with editable metadata track names, checkboxes for muted string events, Bank Select (CC0), and <strong>Include repeats</strong>.</li>
+        <li><strong>Export... &rarr; MusicXML (<code>.musicxml</code>):</strong> Pick exactly which tracks to export using the checkboxes (with a header select-all toggle), and choose each track's format (<strong>TAB</strong>, <strong>Standard Notation</strong>, or <strong>Percussion</strong>), auto-suggested from its initial instrument. For Standard Notation, choose a <strong>Clef</strong> (<strong>Auto</strong>, <strong>Treble</strong>, <strong>Treble 8vb</strong>, <strong>Treble 8va</strong>, <strong>Alto</strong>, <strong>Tenor</strong>, <strong>Bass</strong>, <strong>Bass 8vb</strong>) based on average note pitch and an optional <strong>Oct</strong> shift (<code>-2</code> to <code>+2</code>, default <code>0</code>).</li>
+        <li><strong>Export... &rarr; ASCII Text (<code>.txt</code>):</strong> Live-preview ASCII tablature with configurable line width (<code>40</code>–<code>140</code>), bar-line wrapping, one-click clipboard copy, and <code>.txt</code> file saving.</li>
         <li><strong>Configuration Directory (<code>%APPDATA%\rabit\</code>):</strong>
           <ul>
             <li><code>options.json</code> — Global preferences and recent files (set <code>"debug": true</code> to write detailed <code>.tbt</code> parse/save reports to <code>%APPDATA%\rabit\debug\</code>).</li>

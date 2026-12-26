@@ -251,15 +251,17 @@ pub struct Track {
     pub ui_solo: bool,
     pub ui_hide_text: bool,
     pub ui_collapsed: bool,
-    // Rabit extended format fields (<?rbt ... ?>, plain-space indexed)
+    // Rabit extended format fields (<?rbt ... ?>)
     pub ext_title: Option<String>,
     pub ext_subtitle: Option<String>,
     pub ext_color: Option<String>,
     pub capo: Option<u8>,
     pub initial_cc7: Option<u8>,
     pub initial_cc11: Option<u8>,
+    // Track-space indexed (matches `track_effects`, supports ATR sub-spaces)
     pub ext_cc7: BTreeMap<usize, u8>,
     pub ext_cc11: BTreeMap<usize, u8>,
+    // Plain-space indexed
     pub ext_titles: BTreeMap<usize, String>,
     pub ext_colors: BTreeMap<usize, String>,
     pub ext_unknown: serde_json::Map<String, serde_json::Value>,
@@ -311,54 +313,59 @@ impl Track {
         }
     }
 
-    pub fn ext_has_any_event_at(&self, plain: usize) -> bool {
-        self.ext_cc7.contains_key(&plain)
-            || self.ext_cc11.contains_key(&plain)
-            || self.ext_titles.contains_key(&plain)
-            || self.ext_colors.contains_key(&plain)
+    pub fn ext_has_any_event_at(&self, sp_idx: usize, plain_anchor: Option<usize>) -> bool {
+        self.ext_cc7.contains_key(&sp_idx)
+            || self.ext_cc11.contains_key(&sp_idx)
+            || plain_anchor.is_some_and(|p| {
+                self.ext_titles.contains_key(&p) || self.ext_colors.contains_key(&p)
+            })
     }
 
-    pub fn ext_event_count_at(&self, plain: usize) -> usize {
-        usize::from(self.ext_cc7.contains_key(&plain))
-            + usize::from(self.ext_cc11.contains_key(&plain))
-            + usize::from(self.ext_titles.contains_key(&plain))
-            + usize::from(self.ext_colors.contains_key(&plain))
+    pub fn ext_event_count_at(&self, sp_idx: usize, plain_anchor: Option<usize>) -> usize {
+        usize::from(self.ext_cc7.contains_key(&sp_idx))
+            + usize::from(self.ext_cc11.contains_key(&sp_idx))
+            + plain_anchor.map_or(0, |p| {
+                usize::from(self.ext_titles.contains_key(&p))
+                    + usize::from(self.ext_colors.contains_key(&p))
+            })
     }
 
-    pub fn ext_single_letter_at(&self, plain: usize) -> Option<char> {
-        if self.ext_cc7.contains_key(&plain) {
+    pub fn ext_single_letter_at(&self, sp_idx: usize, plain_anchor: Option<usize>) -> Option<char> {
+        if self.ext_cc7.contains_key(&sp_idx) {
             Some('L')
-        } else if self.ext_cc11.contains_key(&plain) {
+        } else if self.ext_cc11.contains_key(&sp_idx) {
             Some('E')
-        } else if self.ext_titles.contains_key(&plain) {
+        } else if plain_anchor.is_some_and(|p| self.ext_titles.contains_key(&p)) {
             Some('N')
-        } else if self.ext_colors.contains_key(&plain) {
+        } else if plain_anchor.is_some_and(|p| self.ext_colors.contains_key(&p)) {
             Some('K')
         } else {
             None
         }
     }
 
-    pub fn ext_event_descriptions_at(&self, plain: usize) -> Vec<String> {
+    pub fn ext_event_descriptions_at(&self, sp_idx: usize, plain_anchor: Option<usize>) -> Vec<String> {
         let mut out = Vec::new();
-        if let Some(&v) = self.ext_cc7.get(&plain) {
+        if let Some(&v) = self.ext_cc7.get(&sp_idx) {
             out.push(format!("Track Volume (CC7): {v} [Ext]"));
         }
-        if let Some(&v) = self.ext_cc11.get(&plain) {
+        if let Some(&v) = self.ext_cc11.get(&sp_idx) {
             out.push(format!("Expression (CC11): {v} [Ext]"));
         }
-        if let Some(t) = self.ext_titles.get(&plain) {
-            if t.trim().is_empty() {
-                out.push("Track Title: (revert to default) [Ext]".to_string());
-            } else {
-                out.push(format!("Track Title: \"{t}\" [Ext]"));
+        if let Some(plain) = plain_anchor {
+            if let Some(t) = self.ext_titles.get(&plain) {
+                if t.trim().is_empty() {
+                    out.push("Track Title: (revert to default) [Ext]".to_string());
+                } else {
+                    out.push(format!("Track Title: \"{t}\" [Ext]"));
+                }
             }
-        }
-        if let Some(c) = self.ext_colors.get(&plain) {
-            if c.trim().is_empty() {
-                out.push("Track Color: (revert to default) [Ext]".to_string());
-            } else {
-                out.push(format!("Track Color: {c} [Ext]"));
+            if let Some(c) = self.ext_colors.get(&plain) {
+                if c.trim().is_empty() {
+                    out.push("Track Color: (revert to default) [Ext]".to_string());
+                } else {
+                    out.push(format!("Track Color: {c} [Ext]"));
+                }
             }
         }
         out
@@ -388,7 +395,7 @@ impl Track {
         self.ext_color.as_deref().map(str::trim).filter(|s| !s.is_empty())
     }
 
-    /// Shifts all plain-space indexed extended events starting at `from_plain` by `delta`.
+    /// Shifts plain-space indexed extended events (`ext_titles`, `ext_colors`) starting at `from_plain` by `delta`.
     pub fn shift_ext_events(&mut self, from_plain: usize, delta: isize) {
         fn shift_map<T>(map: &mut BTreeMap<usize, T>, from_plain: usize, delta: isize) {
             let old = std::mem::take(map);
@@ -405,8 +412,6 @@ impl Track {
                 }
             }
         }
-        shift_map(&mut self.ext_cc7, from_plain, delta);
-        shift_map(&mut self.ext_cc11, from_plain, delta);
         shift_map(&mut self.ext_titles, from_plain, delta);
         shift_map(&mut self.ext_colors, from_plain, delta);
     }

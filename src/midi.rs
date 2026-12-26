@@ -557,17 +557,16 @@ impl MidiEngine {
                 }
             }
 
-            let plain_pos = tr.track_space_to_plain(sp_idx);
             let cur_cc7 = tr
                 .ext_cc7
-                .range(..=plain_pos)
+                .range(..=sp_idx)
                 .next_back()
                 .map(|(_, &v)| v.min(127))
                 .or(tr.initial_cc7)
                 .unwrap_or(127);
             let cur_cc11 = tr
                 .ext_cc11
-                .range(..=plain_pos)
+                .range(..=sp_idx)
                 .next_back()
                 .map(|(_, &v)| v.min(127))
                 .or(tr.initial_cc11)
@@ -819,14 +818,14 @@ fn run_playback_loop(
 
         // Scan chronological playback history up to `start_seq_idx`
         for &plain_sp in &seq[..start_seq_idx] {
-            if let Some(&v) = tr.ext_cc7.get(&plain_sp) {
-                cur_cc7 = v.min(127);
-            }
-            if let Some(&v) = tr.ext_cc11.get(&plain_sp) {
-                cur_cc11 = v.min(127);
-            }
             if let Some(entries) = all_track_buckets[ti].get(&plain_sp) {
                 for &(sp_idx, _) in entries {
+                    if let Some(&v) = tr.ext_cc7.get(&sp_idx) {
+                        cur_cc7 = v.min(127);
+                    }
+                    if let Some(&v) = tr.ext_cc11.get(&sp_idx) {
+                        cur_cc11 = v.min(127);
+                    }
                     if let Some(effs) = tr.track_effects.get(&sp_idx) {
                         for e in effs {
                             match e.id {
@@ -937,31 +936,20 @@ fn run_playback_loop(
             }
         }
 
-        // Active track spaces at exact ATR fractional ticks & plain-space extended CC events
+        // Active track spaces and extended CC7/CC11 events at exact ATR fractional ticks
         for (rt_idx, rt) in runtimes.iter().enumerate() {
             let tr = &song.tracks[rt.ti];
-            if let Some(&v) = tr.ext_cc7.get(&plain_sp) {
-                timeline
-                    .entry(base_tick)
-                    .or_default()
-                    .ext_cc_events
-                    .push((rt.ch, 0x07, v.min(127)));
-            }
-            if let Some(&v) = tr.ext_cc11.get(&plain_sp) {
-                timeline
-                    .entry(base_tick)
-                    .or_default()
-                    .ext_cc_events
-                    .push((rt.ch, 0x0B, v.min(127)));
-            }
             if let Some(entries) = all_track_buckets[rt.ti].get(&plain_sp) {
                 for &(sp_idx, frac) in entries {
                     let ev_tick = base_tick + (frac * TICKS_PER_SPACE).round() as i64;
-                    timeline
-                        .entry(ev_tick)
-                        .or_default()
-                        .track_spaces
-                        .push((rt_idx, sp_idx));
+                    let moment = timeline.entry(ev_tick).or_default();
+                    if let Some(&v) = tr.ext_cc7.get(&sp_idx) {
+                        moment.ext_cc_events.push((rt.ch, 0x07, v.min(127)));
+                    }
+                    if let Some(&v) = tr.ext_cc11.get(&sp_idx) {
+                        moment.ext_cc_events.push((rt.ch, 0x0B, v.min(127)));
+                    }
+                    moment.track_spaces.push((rt_idx, sp_idx));
                 }
             }
         }

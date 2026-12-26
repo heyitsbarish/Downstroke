@@ -31,6 +31,7 @@ pub enum MenuCmd {
     ImportMidiNew,
     ImportMidiCurrent,
     ExportMidi,
+    ExportMusicXml,
     ExportText,
     Undo,
     Redo,
@@ -329,6 +330,7 @@ pub fn app_menus() -> Vec<TopMenu> {
                     "Export",
                     vec![
                         Item(C::ExportMidi, "Standard MIDI File (.mid)…", Some("Cmd+E")),
+                        Item(C::ExportMusicXml, "MusicXML (.musicxml)…", None),
                         Item(C::ExportText, "ASCII Tab (.txt)…", None),
                     ],
                 ),
@@ -795,7 +797,9 @@ mod tests {
 // Command dispatch
 // ---------------------------------------------------------------------------
 
-use super::{default_midi_export_name, RabitApp};
+use super::{default_midi_export_name, default_musicxml_export_name, RabitApp};
+use crate::model::track_instrument_name;
+use crate::musicxml_export::{suggest_track_mode, MusicXmlClef};
 use crate::tbt::export_ascii_text;
 use crate::model::{MUTED_STRING, STOPPED_STRING};
 use crate::ui::dialogs::{ActiveDialog, HelperTab, OptionsTab, SkillsDialogState};
@@ -908,12 +912,46 @@ impl RabitApp {
             C::ImportMidiCurrent => self.import_midi_to_current_song(),
             C::ExportMidi => {
                 let default_file_name = default_midi_export_name(self.current_doc());
+                let song = &self.current_editor().song;
+                let ch_map = song.compute_midi_channel_map();
+                let track_names = song
+                    .tracks
+                    .iter()
+                    .enumerate()
+                    .map(|(i, tr)| {
+                        let title = tr.ext_title.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                        let is_ch10 = ch_map.get(i).copied() == Some(9);
+                        title.unwrap_or_else(|| track_instrument_name(tr, is_ch10)).to_string()
+                    })
+                    .collect();
                 self.dialog = ActiveDialog::ExportMidi {
                     all_tracks: true,
                     include_muted: true,
                     include_bank_selects: self.options.enable_bank_selection,
                     include_repeats: true,
                     default_file_name,
+                    track_names,
+                };
+            }
+            C::ExportMusicXml => {
+                let default_file_name = default_musicxml_export_name(self.current_doc());
+                let song = &self.current_editor().song;
+                let ch_map = song.compute_midi_channel_map();
+                let track_modes: Vec<_> = song
+                    .tracks
+                    .iter()
+                    .enumerate()
+                    .map(|(i, tr)| suggest_track_mode(tr, ch_map.get(i).copied() == Some(9)))
+                    .collect();
+                let track_count = track_modes.len();
+                self.dialog = ActiveDialog::ExportMusicXml {
+                    selected_tracks: vec![true; track_count],
+                    include_muted: true,
+                    include_repeats: true,
+                    default_file_name,
+                    track_modes,
+                    track_clefs: vec![MusicXmlClef::Auto; track_count],
+                    track_octave_shifts: vec![0; track_count],
                 };
             }
             C::ExportText => {
