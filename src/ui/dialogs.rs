@@ -487,6 +487,13 @@ impl Default for ActiveDialog {
     }
 }
 
+/// Leaves Return to this widget instead of the dialog's default button (macOS only;
+/// elsewhere Return doesn't press it).
+fn keep_return(_response: &egui::Response) {
+    #[cfg(target_os = "macos")]
+    crate::ui::mac_dialog::keep_return(_response);
+}
+
 /// The Delay section of the Track Effects dialog.
 fn delay_controls(
     ui: &mut egui::Ui,
@@ -687,12 +694,13 @@ pub fn render_active_dialog(
                                             .max_height(comment_max_h)
                                             .auto_shrink([false, true])
                                             .show(ui, |ui| {
-                                                ui.add(
+                                                let field = ui.add(
                                                     egui::TextEdit::multiline(&mut meta.comment)
                                                         .frame(false)
                                                         .desired_rows(3)
                                                         .desired_width(f32::INFINITY),
                                                 );
+                                                keep_return(&field);
                                             });
                                     });
 
@@ -775,7 +783,7 @@ pub fn render_active_dialog(
                                             .max_height(comment_max_h)
                                             .auto_shrink([false, true])
                                             .show(ui, |ui| {
-                                                ui.add(
+                                                let field = ui.add(
                                                     egui::TextEdit::multiline(
                                                         &mut meta.ext_meta.notes,
                                                     )
@@ -783,6 +791,7 @@ pub fn render_active_dialog(
                                                     .desired_rows(2)
                                                     .desired_width(f32::INFINITY),
                                                 );
+                                                keep_return(&field);
                                             });
                                     });
 
@@ -7190,13 +7199,14 @@ pub fn render_active_dialog(
                                         |ui| {
                                             ui.set_width(list_w);
                                             ui.spacing_mut().item_spacing.y = 6.0;
-                                            modern_text_input(
+                                            let filter = modern_text_input(
                                                 ui,
                                                 &palette,
                                                 &mut state.search,
                                                 list_w,
                                                 "Filter skills...",
                                             );
+                                            keep_return(&filter);
 
                                             let query = state.search.trim().to_ascii_lowercase();
                                             let filtered: Vec<usize> = state
@@ -9119,4 +9129,202 @@ pub fn apply_theme_to_egui(ctx: &Context, colors: &ThemeColors) {
     .into();
     ctx.set_style(style);
     super::mac_widgets::set_accent(ctx, accent);
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use egui::{Event, Key, Modifiers, RawInput};
+
+    /// Runs dialogs headlessly: egui then draws native windows inline.
+    struct Harness {
+        ctx: Context,
+        dialog: ActiveDialog,
+        editor: EditorState,
+        options: AppOptions,
+        midi: MidiEngine,
+        scroll: CanvasScrollState,
+    }
+
+    impl Harness {
+        fn new(dialog: ActiveDialog) -> Self {
+            let mut editor = EditorState::new();
+            editor.song = crate::model::Song::blank(16, 1);
+            let mut h = Self {
+                ctx: Context::default(),
+                dialog,
+                editor,
+                options: AppOptions::default(),
+                midi: MidiEngine::new(),
+                scroll: CanvasScrollState::default(),
+            };
+            h.frame(vec![]);
+            h.frame(vec![]);
+            h
+        }
+
+        fn frame(&mut self, events: Vec<Event>) {
+            let ctx = self.ctx.clone();
+            let _ = ctx.run(RawInput { events, ..Default::default() }, |ctx| {
+                if matches!(self.dialog, ActiveDialog::None) {
+                    return;
+                }
+                crate::ui::mac_dialog::show(ctx, "test", |ctx| {
+                    render_active_dialog(
+                        ctx,
+                        &mut self.dialog,
+                        &mut self.editor,
+                        &mut self.options,
+                        &mut self.midi,
+                        &mut self.scroll,
+                        None,
+                        &mut crate::ui::LogoAnim::default(),
+                    );
+                });
+            });
+        }
+
+        fn key(&mut self, key: Key, pressed: bool) {
+            self.frame(vec![Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+
+        fn press(&mut self, key: Key) {
+            self.key(key, true);
+            self.key(key, false);
+        }
+
+        fn type_text(&mut self, text: &str) {
+            self.frame(vec![Event::Text(text.to_string())]);
+        }
+
+        fn open(&self) -> bool {
+            !matches!(self.dialog, ActiveDialog::None)
+        }
+    }
+
+    fn track_effects(initial_focus: TrackEffectFocus) -> ActiveDialog {
+        ActiveDialog::TrackEffects {
+            initial_focus,
+            track_idx: 0,
+            space_idx: 0,
+            en_tempo: false,
+            tempo_val: 120,
+            tap_open: false,
+            last_tap: None,
+            tap_intervals: Vec::new(),
+            en_instr: false,
+            prog_val: 27,
+            let_ring: true,
+            use_bank: false,
+            bank_val: 0,
+            en_volume: true,
+            vol_val: 96,
+            stroke_down: false,
+            stroke_up: false,
+            en_pitch_bend: false,
+            pb_val: 0,
+            en_modulation: false,
+            mod_val: 0,
+            en_pan: false,
+            pan_val: 64,
+            en_reverb: false,
+            reverb_val: 0,
+            en_chorus: false,
+            chorus_val: 0,
+            en_ext_cc7: false,
+            ext_cc7_val: 127,
+            en_ext_cc11: false,
+            ext_cc11_val: 127,
+            en_ext_delay: false,
+            ext_delay_val: Default::default(),
+            en_ext_title: false,
+            ext_title_val: String::new(),
+            en_ext_color: false,
+            ext_color_val: String::new(),
+        }
+    }
+
+    fn effect(h: &Harness, id: u16) -> Option<u16> {
+        let list = h.editor.song.tracks[0].track_effects.get(&0)?;
+        list.iter().find(|e| e.id == id).map(|e| e.value)
+    }
+
+    #[test]
+    fn return_accepts_track_effects() {
+        let mut h = Harness::new(track_effects(TrackEffectFocus::None));
+        h.press(Key::Enter);
+        assert!(!h.open());
+        assert_eq!(effect(&h, track_fx::VOLUME), Some(96));
+    }
+
+    #[test]
+    fn return_keeps_the_number_being_typed() {
+        let mut h = Harness::new(track_effects(TrackEffectFocus::Volume));
+        h.type_text("55");
+        h.press(Key::Enter);
+        assert!(!h.open());
+        assert_eq!(effect(&h, track_fx::VOLUME), Some(55));
+    }
+
+    #[test]
+    fn return_in_an_open_list_picks_first() {
+        let mut h = Harness::new(track_effects(TrackEffectFocus::Instrument));
+        h.press(Key::Space);
+        assert!(h.ctx.memory(|m| m.any_popup_open()));
+        h.type_text("violin");
+        h.press(Key::Enter);
+        assert!(h.open());
+        h.press(Key::Enter);
+        assert!(!h.open());
+        assert_eq!(effect(&h, track_fx::INSTRUMENT), Some(40));
+    }
+
+    #[test]
+    fn return_on_cancel_cancels() {
+        let mut h = Harness::new(track_effects(TrackEffectFocus::None));
+        // Cancel is the last control, so Shift-Tab reaches it first.
+        let tab = Event::Key {
+            key: Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::SHIFT,
+        };
+        h.frame(vec![tab]);
+        h.frame(vec![]);
+        h.press(Key::Enter);
+        assert!(!h.open());
+        assert_eq!(effect(&h, track_fx::VOLUME), None);
+    }
+
+    #[test]
+    fn holding_return_confirms_only_one_dialog() {
+        let mut h = Harness::new(ActiveDialog::Error("First".into()));
+        h.key(Key::Enter, true);
+        assert!(!h.open());
+        // The next dialog is a new window, which never saw the key go down.
+        h.ctx.input_mut(|i| i.keys_down.clear());
+        h.dialog = ActiveDialog::Error("Second".into());
+        h.key(Key::Enter, true);
+        assert!(h.open());
+        h.key(Key::Enter, false);
+        h.press(Key::Enter);
+        assert!(!h.open());
+    }
+
+    #[test]
+    fn return_accepts_other_dialogs() {
+        let mut h = Harness::new(ActiveDialog::Error("Test".into()));
+        h.press(Key::Enter);
+        assert!(!h.open());
+        let mut h = Harness::new(ActiveDialog::GoToBar { bar: 2 });
+        h.press(Key::Enter);
+        assert!(!h.open());
+    }
 }

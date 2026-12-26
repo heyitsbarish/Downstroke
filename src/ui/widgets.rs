@@ -687,7 +687,12 @@ pub fn modern_primary_button(ui: &mut Ui, palette: &ThemePalette, label: &str) -
         (text_galley.size().x + 22.0).max(min_size.x),
         min_size.y,
     );
-    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let (rect, mut resp) = ui.allocate_exact_size(desired, Sense::click());
+    #[cfg(target_os = "macos")]
+    if super::mac_dialog::take_default_press(&resp) {
+        resp.flags |= egui::response::Flags::FAKE_PRIMARY_CLICKED;
+    }
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -728,6 +733,8 @@ pub fn modern_secondary_button(ui: &mut Ui, palette: &ThemePalette, label: &str)
         min_size.y,
     );
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+    #[cfg(target_os = "macos")]
+    super::mac_dialog::keep_return(&resp);
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -990,6 +997,27 @@ pub fn modern_slider_f32(
     resp
 }
 
+/// Selects the whole number when its box gets focus from a jump key, so that typing
+/// replaces it. egui only does this for clicks and Tab.
+fn select_number_on_focus(r: &Response) {
+    let key = egui::Id::new("number_box_focus");
+    let known = r.ctx.data(|d| d.get_temp::<egui::Id>(key)) == Some(r.id);
+    if r.has_focus() == known {
+        return;
+    }
+    if known {
+        r.ctx.data_mut(|d| d.remove::<egui::Id>(key));
+    } else if let Some(mut state) = egui::text_edit::TextEditState::load(&r.ctx, r.id) {
+        let all = egui::text::CCursorRange::two(
+            egui::text::CCursor::new(0),
+            egui::text::CCursor::new(64),
+        );
+        state.cursor.set_char_range(Some(all));
+        state.store(&r.ctx, r.id);
+        r.ctx.data_mut(|d| d.insert_temp(key, r.id));
+    }
+}
+
 /// Rounded inset numeric input box wrapping `egui::DragValue` with consistent height
 /// and accent focus ring. Returns the inner `DragValue` response so keyboard focus
 /// and `Enter` confirmation work natively.
@@ -1028,6 +1056,7 @@ pub fn modern_number_box<Num: egui::emath::Numeric>(
             )
         });
     let r = frame_out.inner;
+    select_number_on_focus(&r);
     let stroke_col = if enabled && r.has_focus() {
         palette.accent
     } else if enabled && r.hovered() {

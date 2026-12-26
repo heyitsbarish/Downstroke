@@ -127,6 +127,9 @@ pub struct RabitApp {
     #[allow(dead_code)]
     win_del_was_down: bool,
     pending_tab_cycle: i8,
+    /// Return was newly pressed in the main window this frame.
+    #[cfg(target_os = "macos")]
+    return_pressed: bool,
     paste_event_suppress_until: Option<Instant>,
     _ipc_handle: Option<IpcPrimaryHandle>,
     ipc_rx: Option<mpsc::Receiver<IpcCommand>>,
@@ -182,6 +185,8 @@ impl RabitApp {
             win_ins_was_down: false,
             win_del_was_down: false,
             pending_tab_cycle: 0,
+            #[cfg(target_os = "macos")]
+            return_pressed: false,
             paste_event_suppress_until: None,
             options,
             midi,
@@ -1500,7 +1505,7 @@ impl RabitApp {
     #[cfg(target_os = "macos")]
     fn handle_command_shortcuts(&mut self, ctx: &Context, events: &[Event], shift: bool, alt: bool) {
         // The menu shortcut is the main Return key, so this is the number pad's Enter.
-        if return_pressed(events) {
+        if self.return_pressed {
             self.start_play(shift);
             return;
         }
@@ -2157,7 +2162,7 @@ impl RabitApp {
                 doc.scroll.scroll_to_cursor = true;
                 return;
             }
-            if return_pressed(&events) {
+            if self.return_pressed {
                 if self.midi.is_playing() {
                     self.stop_playback_now(true);
                 } else {
@@ -3288,7 +3293,10 @@ impl eframe::App for RabitApp {
 
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         #[cfg(target_os = "macos")]
-        self.process_native_menu(ctx);
+        {
+            self.return_pressed = mac_dialog::return_pressed(ctx);
+            self.process_native_menu(ctx);
+        }
 
         if let Some(rx) = &self.ipc_rx {
             let mut incoming = Vec::new();
@@ -5244,7 +5252,6 @@ impl eframe::App for RabitApp {
             let key = std::mem::discriminant(&self.dialog);
             let action = mac_dialog::show(ctx, key, |ctx| {
                 let popup_open = ctx.memory(|m| m.any_popup_open());
-                let is_error = matches!(self.dialog, ActiveDialog::Error(_));
                 let action = render_active_dialog(
                     ctx,
                     &mut self.dialog,
@@ -5258,9 +5265,7 @@ impl eframe::App for RabitApp {
                 // Key presses go to the dialog's own window, not the main one.
                 if matches!(action, DialogAction::None)
                     && !popup_open
-                    && ctx.input(|i| {
-                        i.key_pressed(Key::Escape) || (is_error && i.key_pressed(Key::Enter))
-                    })
+                    && ctx.input(|i| i.key_pressed(Key::Escape))
                 {
                     self.dialog = ActiveDialog::None;
                 }
@@ -6924,15 +6929,6 @@ pub fn sc(s: &str) -> String {
     {
         s.to_string()
     }
-}
-
-/// A fresh press of Return or Enter. Repeats are ignored so that holding the key to
-/// confirm a dialog doesn't also start playback.
-#[cfg(target_os = "macos")]
-fn return_pressed(events: &[Event]) -> bool {
-    events.iter().any(|ev| {
-        matches!(ev, Event::Key { key: Key::Enter, pressed: true, repeat: false, .. })
-    })
 }
 
 /// Logic-style LCD: recessed display showing the bar and tempo.

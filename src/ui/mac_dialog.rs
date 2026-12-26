@@ -6,7 +6,11 @@
 //! `modern_window_resizable` draw with on macOS.
 
 use super::widgets::ThemePalette;
-use egui::{Context, Event, Frame, Id, Pos2, Rect, Ui, UiBuilder, Vec2, ViewportBuilder, ViewportCommand, ViewportId};
+use egui::text_edit::TextEditState;
+use egui::{
+    Context, Event, Frame, Id, Key, Pos2, Rect, Response, Ui, UiBuilder, Vec2, ViewportBuilder, ViewportCommand, ViewportId,
+};
+use std::time::{Duration, Instant};
 
 /// Sizing passes to allow before showing a window whose content has not settled.
 const MAX_HIDDEN_PASSES: u32 = 6;
@@ -58,6 +62,83 @@ pub fn reset(ctx: &Context) {
     });
 }
 
+fn default_press_id(viewport: ViewportId) -> Id {
+    Id::new(("mac_dialog_default_press", viewport))
+}
+
+fn keeps_return_id() -> Id {
+    Id::new("mac_dialog_keeps_return")
+}
+
+/// Call for a widget that uses Return itself (or should not trigger the default
+/// button), so that Return is left to it while it has focus.
+pub fn keep_return(response: &Response) {
+    if response.has_focus() {
+        response.ctx.data_mut(|d| d.insert_temp(keeps_return_id(), response.id));
+    }
+}
+
+/// Whether Return was pressed for the default button of this dialog window. Only the
+/// first enabled button that asks gets it.
+pub fn take_default_press(response: &Response) -> bool {
+    let id = default_press_id(response.ctx.viewport_id());
+    response.enabled() && response.ctx.data_mut(|d| d.remove_temp::<bool>(id)).unwrap_or(false)
+}
+
+/// Whether Return or Enter was newly pressed in this window. Call once per frame.
+///
+/// egui tracks held keys per window, so a key still held when a window opens or closes
+/// looks newly pressed to the next window. This remembers it across windows.
+pub fn return_pressed(ctx: &Context) -> bool {
+    let id = Id::new("mac_return_held");
+    let mut held: Option<Instant> = ctx.data(|d| d.get_temp(id));
+    let before = held;
+    let mut fresh = false;
+    ctx.input(|i| {
+        for ev in &i.events {
+            if let Event::Key { key: Key::Enter, pressed, .. } = ev {
+                // Longer than any key repeat delay, in case the release was missed.
+                let still_held = held.is_some_and(|t| t.elapsed() < Duration::from_secs(3));
+                fresh |= *pressed && !still_held;
+                held = pressed.then(Instant::now);
+            }
+        }
+    });
+    if held != before {
+        ctx.data_mut(|d| match held {
+            Some(t) => {
+                d.insert_temp(id, t);
+            }
+            None => d.remove::<Instant>(id),
+        });
+    }
+    fresh
+}
+
+/// Return presses a dialog's default button, whichever control has focus, unless a list
+/// is open or the focused control keeps Return for itself. Repeats from holding the key
+/// don't count, so one long press can't also confirm the next dialog.
+fn detect_default_press(ctx: &Context) {
+    let is_return = |ev: &Event| {
+        matches!(ev, Event::Key { key: Key::Enter, pressed: true, modifiers, .. } if modifiers.is_none())
+    };
+    if !return_pressed(ctx) || !ctx.input(|i| i.events.iter().any(is_return)) || ctx.memory(|m| m.any_popup_open()) {
+        return;
+    }
+    if let Some(focused) = ctx.memory(|m| m.focused()) {
+        if ctx.data(|d| d.get_temp::<Id>(keeps_return_id())) == Some(focused) {
+            return;
+        }
+        // Text fields still need the key to finish editing. Anything else would treat
+        // it as a click, such as a checkbox reached with Tab.
+        if TextEditState::load(ctx, focused).is_none() {
+            ctx.input_mut(|i| i.events.retain(|ev| !is_return(ev)));
+        }
+    }
+    let id = default_press_id(ctx.viewport_id());
+    ctx.data_mut(|d| d.insert_temp(id, true));
+}
+
 /// Runs `contents` inside the native window identified by `key`.
 pub fn show<T>(
     ctx: &Context,
@@ -86,7 +167,11 @@ pub fn show<T>(
             let events = ctx.data_mut(|d| std::mem::take(d.get_temp_mut_or_default::<Vec<Event>>(events_id())));
             ctx.input_mut(|i| i.events.extend(events));
         }
+        detect_default_press(ctx);
         let result = contents(ctx);
+        // Looked up first: egui is locked while `data_mut` runs.
+        let unused = default_press_id(ctx.viewport_id());
+        ctx.data_mut(|d| d.remove::<bool>(unused));
         if focused {
             let typing = ctx.wants_keyboard_input();
             ctx.data_mut(|d| d.insert_temp(typing_id(), typing));
