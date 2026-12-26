@@ -850,6 +850,7 @@ fn build_ephemeral_tbt(
             initial_cc11: None,
             ext_cc7: BTreeMap::new(),
             ext_cc11: BTreeMap::new(),
+            ext_delay: BTreeMap::new(),
             ext_titles: BTreeMap::new(),
             ext_colors: BTreeMap::new(),
             ext_unknown: serde_json::Map::new(),
@@ -6025,6 +6026,7 @@ pub fn merge_song_tracks(
     let mut merged_fx: BTreeMap<usize, Vec<TrackEffectChange>> = BTreeMap::new();
     let mut merged_ext_cc7: BTreeMap<usize, u8> = BTreeMap::new();
     let mut merged_ext_cc11: BTreeMap<usize, u8> = BTreeMap::new();
+    let mut merged_ext_delay = BTreeMap::new();
     let mut merged_ext_titles: BTreeMap<usize, String> = BTreeMap::new();
     let mut merged_ext_colors: BTreeMap<usize, String> = BTreeMap::new();
     let mut off_grid_conflicts: Vec<String> = Vec::new();
@@ -6122,6 +6124,9 @@ pub fn merge_song_tracks(
             for (&k, &v) in &tr.ext_cc11 {
                 merged_ext_cc11.insert(k, v);
             }
+            for (&k, &v) in &tr.ext_delay {
+                merged_ext_delay.insert(k, v);
+            }
             for (&k, v) in &tr.ext_titles {
                 merged_ext_titles.insert(k, v.clone());
             }
@@ -6147,6 +6152,7 @@ pub fn merge_song_tracks(
             t.track_effects = merged_fx;
             t.ext_cc7 = merged_ext_cc7;
             t.ext_cc11 = merged_ext_cc11;
+            t.ext_delay = merged_ext_delay;
             t.ext_titles = merged_ext_titles;
             t.ext_colors = merged_ext_colors;
             t
@@ -6158,6 +6164,7 @@ pub fn merge_song_tracks(
             t.track_effects = merged_fx;
             t.ext_cc7 = merged_ext_cc7;
             t.ext_cc11 = merged_ext_cc11;
+            t.ext_delay = merged_ext_delay;
             t.ext_titles = merged_ext_titles;
             t.ext_colors = merged_ext_colors;
             t
@@ -6204,6 +6211,7 @@ pub fn merge_song_tracks(
             t.track_effects = merged_fx;
             t.ext_cc7 = merged_ext_cc7;
             t.ext_cc11 = merged_ext_cc11;
+            t.ext_delay = merged_ext_delay;
             t.ext_titles = merged_ext_titles;
             t.ext_colors = merged_ext_colors;
             t

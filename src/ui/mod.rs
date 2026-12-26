@@ -1,6 +1,8 @@
 pub mod canvas;
 pub mod dialogs;
 #[cfg(target_os = "macos")]
+pub mod mac_dialog;
+#[cfg(target_os = "macos")]
 pub mod mac_menu;
 #[cfg(target_os = "macos")]
 pub mod mac_widgets;
@@ -1187,6 +1189,8 @@ impl RabitApp {
         let mut ext_cc7_val = 127u8;
         let mut en_ext_cc11 = false;
         let mut ext_cc11_val = 127u8;
+        let mut en_ext_delay = false;
+        let mut ext_delay_val = crate::delay::DelayFx::default();
         let mut en_ext_title = false;
         let mut ext_title_val = String::new();
         let mut en_ext_color = false;
@@ -1210,6 +1214,10 @@ impl RabitApp {
                 .or(tr.initial_cc11.map(|v| v.min(127)))
                 .unwrap_or(127);
             en_ext_cc11 = tr.ext_cc11.contains_key(&sp);
+            if let Some((_, d)) = tr.ext_delay.range(..=sp).next_back() {
+                ext_delay_val = *d;
+            }
+            en_ext_delay = tr.ext_delay.contains_key(&sp);
             if let Some(t) = tr.ext_titles.get(&plain) {
                 en_ext_title = true;
                 ext_title_val = t.clone();
@@ -1237,6 +1245,7 @@ impl RabitApp {
                 || en_chorus
                 || en_ext_cc7
                 || en_ext_cc11
+                || en_ext_delay
                 || en_ext_title
                 || en_ext_color)
         {
@@ -1253,6 +1262,7 @@ impl RabitApp {
                 track_fx::CHORUS => en_chorus = true,
                 track_fx::EXT_CC7 => en_ext_cc7 = true,
                 track_fx::EXT_CC11 => en_ext_cc11 = true,
+                track_fx::EXT_DELAY => en_ext_delay = true,
                 track_fx::EXT_TITLE => en_ext_title = true,
                 track_fx::EXT_COLOR => en_ext_color = true,
                 _ => en_volume = true,
@@ -1291,6 +1301,8 @@ impl RabitApp {
             ext_cc7_val,
             en_ext_cc11,
             ext_cc11_val,
+            en_ext_delay,
+            ext_delay_val,
             en_ext_title,
             ext_title_val,
             en_ext_color,
@@ -5224,6 +5236,40 @@ impl eframe::App for RabitApp {
         // Modals & Unsaved Changes / Multi-Tab Prompts
         let active_idx = self.active_tab.min(self.tabs.len().saturating_sub(1));
         let doc = &mut self.tabs[active_idx];
+        #[cfg(target_os = "macos")]
+        let dialog_action = if matches!(self.dialog, ActiveDialog::None) {
+            mac_dialog::reset(ctx);
+            DialogAction::None
+        } else {
+            let key = std::mem::discriminant(&self.dialog);
+            let action = mac_dialog::show(ctx, key, |ctx| {
+                let popup_open = ctx.memory(|m| m.any_popup_open());
+                let is_error = matches!(self.dialog, ActiveDialog::Error(_));
+                let action = render_active_dialog(
+                    ctx,
+                    &mut self.dialog,
+                    &mut doc.editor,
+                    &mut self.options,
+                    &mut self.midi,
+                    &mut doc.scroll,
+                    self.logo_tex.as_ref(),
+                    &mut self.logo_anim,
+                );
+                // Key presses go to the dialog's own window, not the main one.
+                if matches!(action, DialogAction::None)
+                    && !popup_open
+                    && ctx.input(|i| {
+                        i.key_pressed(Key::Escape) || (is_error && i.key_pressed(Key::Enter))
+                    })
+                {
+                    self.dialog = ActiveDialog::None;
+                }
+                action
+            });
+            crate::macos::attach_dialog_windows();
+            action
+        };
+        #[cfg(not(target_os = "macos"))]
         let dialog_action = render_active_dialog(
             ctx,
             &mut self.dialog,

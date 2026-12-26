@@ -105,6 +105,7 @@ pub mod track_fx {
     pub const EXT_CC11: u16 = 1002;
     pub const EXT_TITLE: u16 = 1003;
     pub const EXT_COLOR: u16 = 1004;
+    pub const EXT_DELAY: u16 = 1005;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -261,6 +262,8 @@ pub struct Track {
     // Track-space indexed (matches `track_effects`, supports ATR sub-spaces)
     pub ext_cc7: BTreeMap<usize, u8>,
     pub ext_cc11: BTreeMap<usize, u8>,
+    /// Delay changes by track space (Downstroke; stored as `ds_delay`).
+    pub ext_delay: BTreeMap<usize, crate::delay::DelayFx>,
     // Plain-space indexed
     pub ext_titles: BTreeMap<usize, String>,
     pub ext_colors: BTreeMap<usize, String>,
@@ -307,6 +310,7 @@ impl Track {
             initial_cc11: None,
             ext_cc7: BTreeMap::new(),
             ext_cc11: BTreeMap::new(),
+            ext_delay: BTreeMap::new(),
             ext_titles: BTreeMap::new(),
             ext_colors: BTreeMap::new(),
             ext_unknown: serde_json::Map::new(),
@@ -316,6 +320,7 @@ impl Track {
     pub fn ext_has_any_event_at(&self, sp_idx: usize, plain_anchor: Option<usize>) -> bool {
         self.ext_cc7.contains_key(&sp_idx)
             || self.ext_cc11.contains_key(&sp_idx)
+            || self.ext_delay.contains_key(&sp_idx)
             || plain_anchor.is_some_and(|p| {
                 self.ext_titles.contains_key(&p) || self.ext_colors.contains_key(&p)
             })
@@ -324,6 +329,7 @@ impl Track {
     pub fn ext_event_count_at(&self, sp_idx: usize, plain_anchor: Option<usize>) -> usize {
         usize::from(self.ext_cc7.contains_key(&sp_idx))
             + usize::from(self.ext_cc11.contains_key(&sp_idx))
+            + usize::from(self.ext_delay.contains_key(&sp_idx))
             + plain_anchor.map_or(0, |p| {
                 usize::from(self.ext_titles.contains_key(&p))
                     + usize::from(self.ext_colors.contains_key(&p))
@@ -335,6 +341,8 @@ impl Track {
             Some('L')
         } else if self.ext_cc11.contains_key(&sp_idx) {
             Some('E')
+        } else if self.ext_delay.contains_key(&sp_idx) {
+            Some('Y')
         } else if plain_anchor.is_some_and(|p| self.ext_titles.contains_key(&p)) {
             Some('N')
         } else if plain_anchor.is_some_and(|p| self.ext_colors.contains_key(&p)) {
@@ -351,6 +359,9 @@ impl Track {
         }
         if let Some(&v) = self.ext_cc11.get(&sp_idx) {
             out.push(format!("Expression (CC11): {v} [Ext]"));
+        }
+        if let Some(d) = self.ext_delay.get(&sp_idx) {
+            out.push(d.describe());
         }
         if let Some(plain) = plain_anchor {
             if let Some(t) = self.ext_titles.get(&plain) {
@@ -420,6 +431,7 @@ impl Track {
     pub fn clear_ext_timeline_events(&mut self) {
         self.ext_cc7.clear();
         self.ext_cc11.clear();
+        self.ext_delay.clear();
         self.ext_titles.clear();
         self.ext_colors.clear();
     }
@@ -433,6 +445,7 @@ impl Track {
             || self.initial_cc11.is_some_and(|v| v != 127)
             || !self.ext_cc7.is_empty()
             || !self.ext_cc11.is_empty()
+            || !self.ext_delay.is_empty()
             || !self.ext_titles.is_empty()
             || !self.ext_colors.is_empty()
             || !self.ext_unknown.is_empty()

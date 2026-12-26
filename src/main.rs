@@ -2,6 +2,7 @@
 
 #[cfg(target_os = "macos")]
 mod apple_synth;
+mod delay;
 mod editor;
 mod ipc;
 #[cfg(target_os = "macos")]

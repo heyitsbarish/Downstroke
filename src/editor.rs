@@ -47,6 +47,7 @@ pub struct ClipboardTrackSlice {
     pub track_effects: BTreeMap<usize, Vec<TrackEffectChange>>,
     pub ext_cc7: BTreeMap<usize, u8>,
     pub ext_cc11: BTreeMap<usize, u8>,
+    pub ext_delay: BTreeMap<usize, crate::delay::DelayFx>,
     pub ext_titles: BTreeMap<usize, String>,
     pub ext_colors: BTreeMap<usize, String>,
     pub string_count: u8,
@@ -655,6 +656,7 @@ impl EditorState {
                     tr.track_effects.remove(&sp);
                     tr.ext_cc7.remove(&sp);
                     tr.ext_cc11.remove(&sp);
+                    tr.ext_delay.remove(&sp);
                     let plain = tr.track_space_to_plain(sp);
                     tr.ext_titles.remove(&plain);
                     tr.ext_colors.remove(&plain);
@@ -704,6 +706,16 @@ impl EditorState {
                                 }
                             }
                             tr.ext_cc11 = next_cc11;
+                            let mut next_delay = BTreeMap::new();
+                            for (&sp, &val) in &tr.ext_delay {
+                                if sp < s0 {
+                                    next_delay.insert(sp, val);
+                                } else if sp > s1 {
+                                    let moved = (sp as isize + delta).max(0) as usize;
+                                    next_delay.insert(moved, val);
+                                }
+                            }
+                            tr.ext_delay = next_delay;
                         }
                     }
                 }
@@ -785,6 +797,7 @@ impl EditorState {
                     tr.track_effects.remove(&sp);
                     tr.ext_cc7.remove(&sp);
                     tr.ext_cc11.remove(&sp);
+                    tr.ext_delay.remove(&sp);
                     let plain = tr.track_space_to_plain(sp);
                     if tr.plain_to_track_space(plain) == sp {
                         tr.ext_titles.remove(&plain);
@@ -817,6 +830,7 @@ impl EditorState {
             tr.track_effects.remove(&sp);
             tr.ext_cc7.remove(&sp);
             tr.ext_cc11.remove(&sp);
+            tr.ext_delay.remove(&sp);
             if plain_anchor.is_some() {
                 tr.ext_titles.remove(&plain_at_cursor);
                 tr.ext_colors.remove(&plain_at_cursor);
@@ -1103,6 +1117,15 @@ impl EditorState {
                     }
                 }
                 tr.ext_cc11 = new_cc11;
+                let mut new_delay = BTreeMap::new();
+                for (&sp, &val) in &tr.ext_delay {
+                    if sp < start {
+                        new_delay.insert(sp, val);
+                    } else if sp + 1 < len {
+                        new_delay.insert(sp + 1, val);
+                    }
+                }
+                tr.ext_delay = new_delay;
                 tr.shift_ext_events(plain_start, 1);
             } else if start + 1 < len {
                 let plain_start = tr.track_space_to_plain(start);
@@ -1135,6 +1158,15 @@ impl EditorState {
                     }
                 }
                 tr.ext_cc11 = new_cc11;
+                let mut new_delay = BTreeMap::new();
+                for (&sp, &val) in &tr.ext_delay {
+                    if sp < start {
+                        new_delay.insert(sp, val);
+                    } else if sp > start {
+                        new_delay.insert(sp - 1, val);
+                    }
+                }
+                tr.ext_delay = new_delay;
                 tr.shift_ext_events(plain_start, -1);
             }
         }
@@ -1238,6 +1270,7 @@ impl EditorState {
             // Volume and expression are track-space indexed; titles and colors are plain-space.
             dup_ext(&mut tr.ext_cc7, s0, s1, slice_len);
             dup_ext(&mut tr.ext_cc11, s0, s1, slice_len);
+            dup_ext(&mut tr.ext_delay, s0, s1, slice_len);
             dup_ext(&mut tr.ext_titles, bar_start, bar_end, bar_len);
             dup_ext(&mut tr.ext_colors, bar_start, bar_end, bar_len);
         }
@@ -1265,6 +1298,7 @@ impl EditorState {
         let mut copied_fx = Vec::new();
         let mut copied_c7 = Vec::new();
         let mut copied_c11 = Vec::new();
+        let mut copied_cdly = Vec::new();
         let mut copied_titles = Vec::new();
         let mut copied_colors = Vec::new();
         for offset in 0..len {
@@ -1289,6 +1323,11 @@ impl EditorState {
             } else {
                 tr_mut.ext_cc11.remove(&(dst0 + offset));
             }
+            if let Some(&v) = tr_mut.ext_delay.get(&(s0 + offset)) {
+                copied_cdly.push((dst0 + offset, v));
+            } else {
+                tr_mut.ext_delay.remove(&(dst0 + offset));
+            }
             if let Some(s) = tr_mut.ext_titles.get(&src_p) {
                 copied_titles.push((dst_p, s.clone()));
             } else {
@@ -1308,6 +1347,9 @@ impl EditorState {
         }
         for (p, v) in copied_c11 {
             tr_mut.ext_cc11.insert(p, v);
+        }
+        for (p, v) in copied_cdly {
+            tr_mut.ext_delay.insert(p, v);
         }
         for (p, s) in copied_titles {
             tr_mut.ext_titles.insert(p, s);
@@ -1388,11 +1430,12 @@ impl EditorState {
             }
             .min(tr.spaces.len().saturating_sub(1));
 
-            let (spaces, fx, ec7, ec11, etitles, ecolors) = if ts0 <= ts1 && ts1 < tr.spaces.len() {
+            let (spaces, fx, ec7, ec11, edly, etitles, ecolors) = if ts0 <= ts1 && ts1 < tr.spaces.len() {
                 let sp_vec = tr.spaces[ts0..=ts1].to_vec();
                 let mut fx_map = BTreeMap::new();
                 let mut c7_map = BTreeMap::new();
                 let mut c11_map = BTreeMap::new();
+                let mut cdly_map = BTreeMap::new();
                 let mut t_map = BTreeMap::new();
                 let mut col_map = BTreeMap::new();
                 for sp in ts0..=ts1 {
@@ -1405,6 +1448,9 @@ impl EditorState {
                     if let Some(&v) = tr.ext_cc11.get(&sp) {
                         c11_map.insert(sp - ts0, v);
                     }
+                    if let Some(&v) = tr.ext_delay.get(&sp) {
+                        cdly_map.insert(sp - ts0, v);
+                    }
                     let plain = tr.track_space_to_plain(sp);
                     if let Some(s) = tr.ext_titles.get(&plain) {
                         t_map.insert(sp - ts0, s.clone());
@@ -1413,10 +1459,11 @@ impl EditorState {
                         col_map.insert(sp - ts0, s.clone());
                     }
                 }
-                (sp_vec, fx_map, c7_map, c11_map, t_map, col_map)
+                (sp_vec, fx_map, c7_map, c11_map, cdly_map, t_map, col_map)
             } else {
                 (
                     Vec::new(),
+                    BTreeMap::new(),
                     BTreeMap::new(),
                     BTreeMap::new(),
                     BTreeMap::new(),
@@ -1430,6 +1477,7 @@ impl EditorState {
                 track_effects: fx,
                 ext_cc7: ec7,
                 ext_cc11: ec11,
+                ext_delay: edly,
                 ext_titles: etitles,
                 ext_colors: ecolors,
                 string_count: tr.string_count,
@@ -1455,6 +1503,7 @@ impl EditorState {
                         tr_mut.track_effects.remove(&sp);
                         tr_mut.ext_cc7.remove(&sp);
                         tr_mut.ext_cc11.remove(&sp);
+                        tr_mut.ext_delay.remove(&sp);
                         let plain = tr_mut.track_space_to_plain(sp);
                         tr_mut.ext_titles.remove(&plain);
                         tr_mut.ext_colors.remove(&plain);
@@ -1570,6 +1619,11 @@ impl EditorState {
                     } else {
                         tr.ext_cc11.remove(&dst);
                     }
+                    if let Some(&v) = slice.ext_delay.get(&i) {
+                        tr.ext_delay.insert(dst, v);
+                    } else {
+                        tr.ext_delay.remove(&dst);
+                    }
                     let dst_plain = tr.track_space_to_plain(dst);
                     if let Some(s) = slice.ext_titles.get(&i) {
                         tr.ext_titles.insert(dst_plain, s.clone());
@@ -1612,6 +1666,11 @@ impl EditorState {
                     tr.ext_cc11.insert(dst, v);
                 } else {
                     tr.ext_cc11.remove(&dst);
+                }
+                if let Some(&v) = slice.ext_delay.get(&i) {
+                    tr.ext_delay.insert(dst, v);
+                } else {
+                    tr.ext_delay.remove(&dst);
                 }
                 let dst_plain = tr.track_space_to_plain(dst);
                 if let Some(s) = slice.ext_titles.get(&i) {
@@ -1764,6 +1823,11 @@ impl EditorState {
                     tr.ext_cc11.insert(dst, v);
                 } else {
                     tr.ext_cc11.remove(&dst);
+                }
+                if let Some(&v) = slice.ext_delay.get(&i) {
+                    tr.ext_delay.insert(dst, v);
+                } else {
+                    tr.ext_delay.remove(&dst);
                 }
                 let dst_plain = tr.track_space_to_plain(dst);
                 if let Some(s) = slice.ext_titles.get(&i) {
@@ -2084,6 +2148,18 @@ impl EditorState {
                 }
             }
             tr_mut.ext_cc11 = next_cc11;
+            let mut next_delay = BTreeMap::new();
+            for (&sp, &val) in &tr_mut.ext_delay {
+                if sp < start_idx {
+                    next_delay.insert(sp, val);
+                } else if sp >= splice_end {
+                    let moved = (sp as isize + delta).max(0) as usize;
+                    next_delay.insert(moved, val);
+                } else if (sp - start_idx) < target_count {
+                    next_delay.insert(sp, val);
+                }
+            }
+            tr_mut.ext_delay = next_delay;
         }
 
         self.selection = None;
@@ -2205,6 +2281,18 @@ impl EditorState {
                 }
             }
             tr_mut.ext_cc11 = next_cc11;
+            let mut next_delay = BTreeMap::new();
+            for (&sp, &val) in &tr_mut.ext_delay {
+                if sp < s {
+                    next_delay.insert(sp, val);
+                } else if sp > e {
+                    let moved = (sp as isize + delta).max(0) as usize;
+                    next_delay.insert(moved, val);
+                } else if (sp - s) < restored_count {
+                    next_delay.insert(sp, val);
+                }
+            }
+            tr_mut.ext_delay = next_delay;
         }
 
         self.selection = None;
@@ -2785,6 +2873,15 @@ impl EditorState {
                     }
                 }
                 tr.ext_cc11 = next_cc11;
+                let mut next_delay = BTreeMap::new();
+                for (&sp, &val) in &tr.ext_delay {
+                    if sp < s0 {
+                        next_delay.insert(sp, val);
+                    } else {
+                        next_delay.insert(sp + added_plain, val);
+                    }
+                }
+                tr.ext_delay = next_delay;
                 tr.shift_ext_events(cur_bar_start, added_plain as isize);
             }
         }
@@ -2879,6 +2976,7 @@ impl EditorState {
                 if tr.track_effects.range(s0..s1).next().is_some()
                     || tr.ext_cc7.range(s0..s1).next().is_some()
                     || tr.ext_cc11.range(s0..s1).next().is_some()
+                    || tr.ext_delay.range(s0..s1).next().is_some()
                 {
                     used = true;
                     break;
@@ -2938,6 +3036,7 @@ impl EditorState {
             tr.track_effects.retain(|&sp, _| sp < cut_sp);
             tr.ext_cc7.retain(|&sp, _| sp < cut_sp);
             tr.ext_cc11.retain(|&sp, _| sp < cut_sp);
+            tr.ext_delay.retain(|&sp, _| sp < cut_sp);
             tr.ext_titles.retain(|&p, _| p < crop_start);
             tr.ext_colors.retain(|&p, _| p < crop_start);
         }
@@ -3059,6 +3158,7 @@ impl EditorState {
                 let plain = tr.track_space_to_plain(sp);
                 if (effect_ids.contains(&track_fx::EXT_CC7) && tr.ext_cc7.contains_key(&sp))
                     || (effect_ids.contains(&track_fx::EXT_CC11) && tr.ext_cc11.contains_key(&sp))
+                    || (effect_ids.contains(&track_fx::EXT_DELAY) && tr.ext_delay.contains_key(&sp))
                     || (effect_ids.contains(&track_fx::EXT_TITLE) && tr.ext_titles.contains_key(&plain))
                     || (effect_ids.contains(&track_fx::EXT_COLOR) && tr.ext_colors.contains_key(&plain))
                 {
@@ -3106,6 +3206,9 @@ impl EditorState {
                 }
                 if effect_ids.contains(&track_fx::EXT_CC11) {
                     tr.ext_cc11.remove(&sp);
+                }
+                if effect_ids.contains(&track_fx::EXT_DELAY) {
+                    tr.ext_delay.remove(&sp);
                 }
                 if effect_ids.contains(&track_fx::EXT_TITLE) {
                     tr.ext_titles.remove(&plain);
@@ -3245,6 +3348,21 @@ impl EditorState {
                     }
                 }
                 tr.ext_cc11 = next_cc11;
+                let mut next_delay = BTreeMap::new();
+                let overwrite_delay = effect_ids.contains(&track_fx::EXT_DELAY);
+                for (&sp, &val) in &tr.ext_delay {
+                    if sp < s0 {
+                        next_delay.insert(sp, val);
+                    } else if sp <= s1 {
+                        if !overwrite_delay {
+                            next_delay.insert(s0 + (sp - s0) * m, val);
+                        }
+                    } else {
+                        let moved = (sp as isize + delta).max(0) as usize;
+                        next_delay.insert(moved, val);
+                    }
+                }
+                tr.ext_delay = next_delay;
                 new_len
             } else {
                 for sp in s0..=s1 {
@@ -3262,6 +3380,9 @@ impl EditorState {
                     }
                     if effect_ids.contains(&track_fx::EXT_CC11) {
                         tr.ext_cc11.remove(&sp);
+                    }
+                    if effect_ids.contains(&track_fx::EXT_DELAY) {
+                        tr.ext_delay.remove(&sp);
                     }
                 }
                 s1 - s0 + 1
@@ -3512,6 +3633,7 @@ mod tests {
         ed.song.tracks[0].ext_cc7.insert(5, 50); // last triplet space of bar 1
         ed.song.tracks[0].ext_cc7.insert(7, 70); // bar 2
         ed.song.tracks[0].ext_cc11.insert(10, 100); // bar 3
+        ed.song.tracks[0].ext_delay.insert(7, Default::default()); // bar 2
         ed
     }
 
@@ -3522,6 +3644,7 @@ mod tests {
         let tr = &ed.song.tracks[0];
         assert_eq!(tr.ext_cc7, BTreeMap::from([(5, 50), (7, 70), (11, 70)]));
         assert_eq!(tr.ext_cc11, BTreeMap::from([(14, 100)]));
+        assert_eq!(tr.ext_delay.keys().copied().collect::<Vec<_>>(), [7, 11]);
     }
 
     #[test]

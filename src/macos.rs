@@ -122,3 +122,35 @@ pub fn install_open_documents_handler(
 pub fn read_clipboard_text() -> Option<String> {
     arboard::Clipboard::new().ok()?.get_text().ok()
 }
+
+/// Keeps dialog windows in front of the main window (as AppKit child windows), so a
+/// dialog can sit anywhere on screen but never gets lost behind the editor.
+pub fn attach_dialog_windows() {
+    unsafe {
+        let app: Option<&AnyObject> = msg_send![objc2::class!(NSApplication), sharedApplication];
+        let Some(app) = app else { return };
+        let windows: Retained<AnyObject> = msg_send![app, windows];
+        let count: usize = msg_send![&*windows, count];
+        // The editor window is the first one winit created; panels and menus are not winit's.
+        let mut ours: Vec<(isize, Retained<AnyObject>)> = Vec::new();
+        for i in 0..count {
+            let win: Retained<AnyObject> = msg_send![&*windows, objectAtIndex: i];
+            if win.class().name().to_string_lossy().contains("Winit") {
+                let number: isize = msg_send![&*win, windowNumber];
+                if number > 0 {
+                    ours.push((number, win));
+                }
+            }
+        }
+        ours.sort_by_key(|(number, _)| *number);
+        let Some(((_, main), dialogs)) = ours.split_first() else { return };
+        for (_, win) in dialogs {
+            let visible: bool = msg_send![&**win, isVisible];
+            let parent: Option<Retained<AnyObject>> = msg_send![&**win, parentWindow];
+            if visible && parent.is_none() {
+                const NS_WINDOW_ABOVE: isize = 1;
+                let _: () = msg_send![&**main, addChildWindow: &**win, ordered: NS_WINDOW_ABOVE];
+            }
+        }
+    }
+}

@@ -422,6 +422,7 @@ pub fn app_menus() -> Vec<TopMenu> {
                         Item(C::TrackEffect(Fx::Modulation), "Modulation…", None),
                         Item(C::TrackEffect(Fx::Reverb), "Reverb…", None),
                         Item(C::TrackEffect(Fx::Chorus), "Chorus…", None),
+                        Item(C::TrackEffect(Fx::ExtDelay), "Delay…", None),
                         Sep,
                         Item(C::TrackEffect(Fx::ExtTitle), "Track Title…", None),
                         Item(C::TrackEffect(Fx::ExtColor), "Track Color…", None),
@@ -840,6 +841,19 @@ impl RabitApp {
         };
         let cmds = menu.drain();
         for cmd in cmds {
+            // Dialogs are windows of their own: ⌘W closes them, and editing keys go to them.
+            if !matches!(self.dialog, ActiveDialog::None) {
+                if cmd == MenuCmd::CloseTab {
+                    self.dialog = ActiveDialog::None;
+                    continue;
+                }
+                if super::mac_dialog::is_typing(ctx) && cmd.is_text_editing() {
+                    if let Some(ev) = cmd.text_field_event(crate::ipc::read_clipboard_text_os) {
+                        super::mac_dialog::queue_event(ctx, ev);
+                    }
+                    continue;
+                }
+            }
             if ctx.wants_keyboard_input() && cmd.is_text_editing() {
                 if let Some(ev) = cmd.text_field_event(crate::ipc::read_clipboard_text_os) {
                     ctx.input_mut(|i| i.events.push(ev));

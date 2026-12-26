@@ -787,7 +787,7 @@
         <li><strong>MIDI Controllers (<kbd>&#8963;</kbd>+<kbd>Q</kbd>):</strong> Adjust <strong>Pitch Bend</strong> (<code>-2400</code> to <code>+2400</code> cents), <strong>Modulation</strong>, <strong>Pan</strong>, <strong>Reverb</strong>, and <strong>Chorus</strong> (<code>0</code>–<code>127</code>).</li>
       </ul>
       <p>Press <kbd>&#8984;</kbd>+<kbd>&#9003;</kbd> at any time to clear all Track Effects at the cursor or across your selection.</p>
-      <p>With the window open, press a letter to jump to a setting: <kbd>T</kbd> Tempo, <kbd>I</kbd> Instrument, <kbd>V</kbd> Volume, <kbd>P</kbd> Pan, <kbd>B</kbd> Pitch Bend, <kbd>R</kbd> Reverb, <kbd>M</kbd> Modulation, <kbd>C</kbd> Chorus, <kbd>L</kbd> Track Volume, <kbd>E</kbd> Expression, <kbd>N</kbd> Track Title or <kbd>K</kbd> Track Color. The <strong>Create &rarr; Track Effect</strong> menu opens the same window on the setting you choose.</p>
+      <p>With the window open, press a letter to jump to a setting: <kbd>T</kbd> Tempo, <kbd>I</kbd> Instrument, <kbd>V</kbd> Volume, <kbd>P</kbd> Pan, <kbd>B</kbd> Pitch Bend, <kbd>R</kbd> Reverb, <kbd>M</kbd> Modulation, <kbd>C</kbd> Chorus, <kbd>L</kbd> Track Volume, <kbd>E</kbd> Expression, <kbd>Y</kbd> Delay, <kbd>N</kbd> Track Title or <kbd>K</kbd> Track Color. The <strong>Create &rarr; Track Effect</strong> menu opens the same window on the setting you choose.</p>
 
       <figure class="screenshot" data-img="screenshots/track-effects.png">
         <img src="screenshots/track-effects.png" width="742" alt="Unified single-window Track Effects dialog with Tempo, Instrument, Volume, Stroke Up/Down, and MIDI controller sliders" />
@@ -830,6 +830,8 @@
         <li><strong>Song details:</strong> Year, genre, URL, copyright, extra notes and a decimal starting tempo such as <code>92.5</code>.</li>
         <li><strong>Track details:</strong> A custom title, subtitle, colour and capo note in Track Properties. The capo is a label only and doesn't change the pitch.</li>
         <li><strong>Track Volume (CC7) and Expression (CC11):</strong> Change a track's channel volume or swell without changing how hard notes are struck. Set them at any space, in Track Properties, or over a selection with Fade/Slide Effect.</li>
+        <li><strong>Delay:</strong> Repeat every note on a track from a space onward, until the next Delay setting. <strong>Time</strong> is a note length that follows the tempo, or milliseconds. <strong>Feedback</strong> sets how long the repeats last: each one is a fixed share of the volume of the one before, and 0 turns the delay off. <strong>Mix</strong> is the volume of the first repeat compared with the original note. <strong>Ping pong</strong> alternates repeats between left and right. The window shows the repeats you will get.
+          Repeats are real MIDI notes, so they also play on other MIDI devices, and <strong>Export &rarr; Standard MIDI File</strong> writes them to a track of their own. They use spare MIDI channels; in a song that fills all 16, repeats share the track's own channel and ping pong stays in the middle. Delay plays in Downstroke only: Rabit and TabIt open the song without it.</li>
         <li><strong>Title and colour changes:</strong> Change a track's banner title or colour from a space onward.</li>
       </ul>
       <p>If a song with extended data was edited in another app and its bars no longer line up, Downstroke tells you when you open it and lets you keep the data, re-anchor it to the new layout, or strip it.</p>

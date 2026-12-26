@@ -7,7 +7,8 @@ use crate::theme::AppOptions;
 #[cfg(target_os = "macos")]
 use crate::apple_synth::AppleSynth;
 use midir::{MidiOutput, MidiOutputConnection};
-use std::collections::BTreeMap;
+use crate::delay::{DelayFx, Repeat};
+use std::collections::{BTreeMap, BTreeSet};
 #[cfg(not(target_os = "macos"))]
 use std::fs::File;
 #[cfg(target_os = "windows")]
@@ -719,6 +720,70 @@ impl Drop for MidiEngine {
     }
 }
 
+/// A repeat of a played note, waiting for its moment (Delay track effect).
+struct Echo {
+    rt_idx: usize,
+    id: u64,
+    ch: u8,
+    note: u8,
+    /// `Some((velocity, bank, program))` starts the repeat, `None` ends it.
+    start: Option<(u8, u8, u8)>,
+}
+
+/// Per-track Delay state during playback.
+struct EchoState {
+    /// Channels reserved for this track's repeats; empty when they share its own channel.
+    own: Vec<u8>,
+    fx: Option<DelayFx>,
+    bank: u8,
+    program: u8,
+    pan: u8,
+    /// Program last sent to each own channel.
+    sent: [Option<(u8, u8)>; 2],
+    /// Repeats planned for the note held on each string: (id, repeat, note).
+    held: [Vec<(u64, Repeat, u8)>; 8],
+    sounding: BTreeMap<(u8, u8), BTreeSet<u64>>,
+}
+
+impl EchoState {
+    fn channel(&self, slot: usize, track_ch: u8) -> u8 {
+        self.own.get(slot).copied().unwrap_or(track_ch)
+    }
+
+    /// Repeats a controller change on the repeat channels.
+    fn mirror(&self, conn: &Arc<Mutex<Option<ActiveOutput>>>, msg: &[u8]) {
+        for &ch in &self.own {
+            let mut m = msg.to_vec();
+            m[0] = (m[0] & 0xF0) | ch;
+            MidiEngine::send_raw(conn, &m);
+        }
+    }
+
+    fn send_pan(&self, conn: &Arc<Mutex<Option<ActiveOutput>>>) {
+        for (slot, &ch) in self.own.iter().enumerate() {
+            let pan = self.fx.map_or(self.pan, |fx| fx.pan_for(slot, self.own.len(), self.pan));
+            MidiEngine::send_raw(conn, &[0xB0 | ch, 0x0A, pan]);
+        }
+    }
+
+    /// The held note on `string` ended at `tick`: end its repeats the same time later.
+    fn release(&mut self, queue: &mut BTreeMap<i64, Vec<Echo>>, rt_idx: usize, track_ch: u8, string: usize, tick: i64) {
+        for (id, r, note) in std::mem::take(&mut self.held[string]) {
+            let ch = self.channel(r.slot, track_ch);
+            queue
+                .entry(tick + r.offset)
+                .or_default()
+                .push(Echo { rt_idx, id, ch, note, start: None });
+        }
+    }
+
+    fn silence(&mut self, conn: &Arc<Mutex<Option<ActiveOutput>>>) {
+        for (ch, note) in std::mem::take(&mut self.sounding).into_keys() {
+            MidiEngine::send_raw(conn, &[0x80 | ch, note, 0]);
+        }
+    }
+}
+
 #[derive(Default)]
 struct TimelineMoment {
     playhead: Option<(usize, usize)>,
@@ -743,6 +808,7 @@ fn run_playback_loop(
     stop_flag: Arc<AtomicBool>,
 ) {
     let channel_map = song.compute_midi_channel_map();
+    let echo_channels = crate::delay::echo_channels(&song, &channel_map);
     let seq = song.build_plain_playback_spaces(ignore_repeats);
     let start_seq_idx = seq.iter().position(|&sp| sp >= start_plain).unwrap_or(0);
 
@@ -772,6 +838,7 @@ fn run_playback_loop(
         cur_vel: u8,
         base_offsets: [i16; 8],
         currently_playing_midi: [Option<u8>; 8],
+        echo: EchoState,
     }
 
     // 1. Chronological catch-up scan over `seq[0..start_seq_idx]` so EVERY prior Tempo and Track Effect is active!
@@ -816,6 +883,8 @@ fn run_playback_loop(
         let mut cur_cc7 = tr.initial_cc7.unwrap_or(127).min(127);
         let mut cur_cc11 = tr.initial_cc11.unwrap_or(127).min(127);
 
+        let mut delay_fx: Option<DelayFx> = None;
+
         // Scan chronological playback history up to `start_seq_idx`
         for &plain_sp in &seq[..start_seq_idx] {
             if let Some(entries) = all_track_buckets[ti].get(&plain_sp) {
@@ -825,6 +894,9 @@ fn run_playback_loop(
                     }
                     if let Some(&v) = tr.ext_cc11.get(&sp_idx) {
                         cur_cc11 = v.min(127);
+                    }
+                    if let Some(&d) = tr.ext_delay.get(&sp_idx) {
+                        delay_fx = Some(d);
                     }
                     if let Some(effs) = tr.track_effects.get(&sp_idx) {
                         for e in effs {
@@ -850,23 +922,36 @@ fn run_playback_loop(
             }
         }
 
-        // Transmit caught-up MIDI channel setup before playback begins
-        if enable_bank && bank != 0 {
-            MidiEngine::send_raw(&conn, &[0xB0 | ch, 0x00, bank]);
+        // Transmit caught-up MIDI channel setup before playback begins (repeat channels match the track's)
+        let echo = EchoState {
+            own: echo_channels[ti].clone(),
+            fx: delay_fx,
+            bank: if enable_bank { bank } else { 0 },
+            program,
+            pan,
+            sent: [None; 2],
+            held: Default::default(),
+            sounding: BTreeMap::new(),
+        };
+        for ch in std::iter::once(ch).chain(echo.own.iter().copied()) {
+            if enable_bank && bank != 0 {
+                MidiEngine::send_raw(&conn, &[0xB0 | ch, 0x00, bank]);
+            }
+            MidiEngine::send_raw(&conn, &[0xC0 | ch, program]);
+            MidiEngine::send_raw(&conn, &[0xB0 | ch, 0x07, cur_cc7]);
+            MidiEngine::send_raw(&conn, &[0xB0 | ch, 0x0B, cur_cc11]);
+            MidiEngine::send_raw(&conn, &[0xB0 | ch, 0x0A, pan]);
+            MidiEngine::send_raw(&conn, &[0xB0 | ch, 0x5B, reverb]);
+            MidiEngine::send_raw(&conn, &[0xB0 | ch, 0x5D, chorus]);
+            MidiEngine::send_raw(&conn, &[0xB0 | ch, 0x01, modulation]);
+            MidiEngine::send_raw(&conn, &[0xB0 | ch, 0x65, 0]);
+            MidiEngine::send_raw(&conn, &[0xB0 | ch, 0x64, 0]);
+            MidiEngine::send_raw(&conn, &[0xB0 | ch, 0x06, 24]);
+            MidiEngine::send_raw(&conn, &[0xB0 | ch, 0x26, 0]);
+            let pb = (((pitch_bend as i32 + 2400) * 16383) / 4800).clamp(0, 16383) as u16;
+            MidiEngine::send_raw(&conn, &[0xE0 | ch, (pb & 0x7F) as u8, ((pb >> 7) & 0x7F) as u8]);
         }
-        MidiEngine::send_raw(&conn, &[0xC0 | ch, program]);
-        MidiEngine::send_raw(&conn, &[0xB0 | ch, 0x07, cur_cc7]);
-        MidiEngine::send_raw(&conn, &[0xB0 | ch, 0x0B, cur_cc11]);
-        MidiEngine::send_raw(&conn, &[0xB0 | ch, 0x0A, pan]);
-        MidiEngine::send_raw(&conn, &[0xB0 | ch, 0x5B, reverb]);
-        MidiEngine::send_raw(&conn, &[0xB0 | ch, 0x5D, chorus]);
-        MidiEngine::send_raw(&conn, &[0xB0 | ch, 0x01, modulation]);
-        MidiEngine::send_raw(&conn, &[0xB0 | ch, 0x65, 0]);
-        MidiEngine::send_raw(&conn, &[0xB0 | ch, 0x64, 0]);
-        MidiEngine::send_raw(&conn, &[0xB0 | ch, 0x06, 24]);
-        MidiEngine::send_raw(&conn, &[0xB0 | ch, 0x26, 0]);
-        let pb = (((pitch_bend as i32 + 2400) * 16383) / 4800).clamp(0, 16383) as u16;
-        MidiEngine::send_raw(&conn, &[0xE0 | ch, (pb & 0x7F) as u8, ((pb >> 7) & 0x7F) as u8]);
+        echo.send_pan(&conn);
 
         let str_limit = (tr.string_count as usize).min(8);
         let mut base_offsets = [0i16; 8];
@@ -886,6 +971,7 @@ fn run_playback_loop(
             cur_vel,
             base_offsets,
             currently_playing_midi: [None; 8],
+            echo,
         });
     }
 
@@ -944,10 +1030,14 @@ fn run_playback_loop(
                     let ev_tick = base_tick + (frac * TICKS_PER_SPACE).round() as i64;
                     let moment = timeline.entry(ev_tick).or_default();
                     if let Some(&v) = tr.ext_cc7.get(&sp_idx) {
-                        moment.ext_cc_events.push((rt.ch, 0x07, v.min(127)));
+                        for ch in std::iter::once(rt.ch).chain(rt.echo.own.iter().copied()) {
+                            moment.ext_cc_events.push((ch, 0x07, v.min(127)));
+                        }
                     }
                     if let Some(&v) = tr.ext_cc11.get(&sp_idx) {
-                        moment.ext_cc_events.push((rt.ch, 0x0B, v.min(127)));
+                        for ch in std::iter::once(rt.ch).chain(rt.echo.own.iter().copied()) {
+                            moment.ext_cc_events.push((ch, 0x0B, v.min(127)));
+                        }
                     }
                     moment.track_spaces.push((rt_idx, sp_idx));
                 }
@@ -964,7 +1054,16 @@ fn run_playback_loop(
     let mut next_deadline = Instant::now();
     let mut active_metro_note: Option<u8> = None;
 
-    for (tick, moment) in timeline {
+    // Repeats are queued as notes are played, so they can run on past the last space.
+    let mut echoes: BTreeMap<i64, Vec<Echo>> = BTreeMap::new();
+    let mut next_echo_id = 0u64;
+
+    loop {
+        let next = [timeline.keys().next(), echoes.keys().next()];
+        let Some(tick) = next.into_iter().flatten().min().copied() else { break };
+        let moment = timeline.remove(&tick).unwrap_or_default();
+        let (echo_ons, echo_offs): (Vec<Echo>, Vec<Echo>) =
+            echoes.remove(&tick).unwrap_or_default().into_iter().partition(|e| e.start.is_some());
         if stop_flag.load(Ordering::SeqCst) {
             break;
         }
@@ -1006,6 +1105,19 @@ fn run_playback_loop(
             }
         }
 
+        for e in echo_offs {
+            let rt = &mut runtimes[e.rt_idx];
+            let Some(ids) = rt.echo.sounding.get_mut(&(e.ch, e.note)) else { continue };
+            // A note-off ends every copy of the pitch, so send it for the last one only.
+            if ids.remove(&e.id) && ids.is_empty() {
+                rt.echo.sounding.remove(&(e.ch, e.note));
+                let original_held = e.ch == rt.ch && rt.currently_playing_midi.contains(&Some(e.note));
+                if !original_held {
+                    MidiEngine::send_raw(&conn, &[0x80 | e.ch, e.note, 0]);
+                }
+            }
+        }
+
         for &(ch, cc_num, val) in &moment.ext_cc_events {
             MidiEngine::send_raw(&conn, &[0xB0 | ch, cc_num, val]);
         }
@@ -1039,25 +1151,50 @@ fn run_playback_loop(
             let str_limit = (tr.string_count as usize).min(8);
             let Some(space) = tr.spaces.get(sp_idx) else { continue };
 
+            if let Some(&d) = tr.ext_delay.get(&sp_idx) {
+                rt.echo.fx = Some(d);
+                rt.echo.send_pan(&conn);
+            }
+
             if let Some(effs) = tr.track_effects.get(&sp_idx) {
                 for e in effs {
                     match e.id {
                         track_fx::VOLUME => rt.cur_vel = (e.value & 0x7F) as u8,
                         track_fx::INSTRUMENT => {
                             rt.dont_let_ring = (e.value & 0x80) != 0;
+                            rt.echo.program = (e.value & 0x7F) as u8;
                             if enable_bank && (e.value & 0x8000) != 0 {
+                                rt.echo.bank = ((e.value >> 8) & 0x7F) as u8;
                                 MidiEngine::send_raw(&conn, &[0xB0 | rt.ch, 0x00, ((e.value >> 8) & 0x7F) as u8]);
                             }
                             MidiEngine::send_raw(&conn, &[0xC0 | rt.ch, (e.value & 0x7F) as u8]);
                         }
-                        track_fx::PAN => MidiEngine::send_raw(&conn, &[0xB0 | rt.ch, 0x0A, (e.value & 0x7F) as u8]),
-                        track_fx::REVERB => MidiEngine::send_raw(&conn, &[0xB0 | rt.ch, 0x5B, (e.value & 0x7F) as u8]),
-                        track_fx::CHORUS => MidiEngine::send_raw(&conn, &[0xB0 | rt.ch, 0x5D, (e.value & 0x7F) as u8]),
-                        track_fx::MODULATION => MidiEngine::send_raw(&conn, &[0xB0 | rt.ch, 0x01, (e.value & 0x7F) as u8]),
+                        track_fx::PAN => {
+                            rt.echo.pan = (e.value & 0x7F) as u8;
+                            MidiEngine::send_raw(&conn, &[0xB0 | rt.ch, 0x0A, rt.echo.pan]);
+                            rt.echo.send_pan(&conn);
+                        }
+                        track_fx::REVERB => {
+                            let msg = [0xB0 | rt.ch, 0x5B, (e.value & 0x7F) as u8];
+                            MidiEngine::send_raw(&conn, &msg);
+                            rt.echo.mirror(&conn, &msg);
+                        }
+                        track_fx::CHORUS => {
+                            let msg = [0xB0 | rt.ch, 0x5D, (e.value & 0x7F) as u8];
+                            MidiEngine::send_raw(&conn, &msg);
+                            rt.echo.mirror(&conn, &msg);
+                        }
+                        track_fx::MODULATION => {
+                            let msg = [0xB0 | rt.ch, 0x01, (e.value & 0x7F) as u8];
+                            MidiEngine::send_raw(&conn, &msg);
+                            rt.echo.mirror(&conn, &msg);
+                        }
                         track_fx::PITCH_BEND => {
                             let signed = e.value as i16 as i32;
                             let p = (((signed + 2400) * 16383) / 4800).clamp(0, 16383) as u16;
-                            MidiEngine::send_raw(&conn, &[0xE0 | rt.ch, (p & 0x7F) as u8, ((p >> 7) & 0x7F) as u8]);
+                            let msg = [0xE0 | rt.ch, (p & 0x7F) as u8, ((p >> 7) & 0x7F) as u8];
+                            MidiEngine::send_raw(&conn, &msg);
+                            rt.echo.mirror(&conn, &msg);
                         }
                         _ => {}
                     }
@@ -1071,6 +1208,8 @@ fn run_playback_loop(
                 .unwrap_or(false);
 
             if is_silenced {
+                rt.echo.held = Default::default();
+                rt.echo.silence(&conn);
                 for s in 0..str_limit {
                     if let Some(midi_note) = rt.currently_playing_midi[s].take() {
                         MidiEngine::send_raw(&conn, &[0x80 | rt.ch, midi_note, 0]);
@@ -1087,6 +1226,7 @@ fn run_playback_loop(
             let any_events = space.notes[..str_limit].iter().any(|&n| n != 0);
             if rt.dont_let_ring && any_events {
                 for s in 0..str_limit {
+                    rt.echo.release(&mut echoes, rt_idx, rt.ch, s, tick);
                     if let Some(midi_note) = rt.currently_playing_midi[s].take() {
                         MidiEngine::send_raw(&conn, &[0x80 | rt.ch, midi_note, 0]);
                     }
@@ -1096,6 +1236,7 @@ fn run_playback_loop(
                     if space.notes[s] == 0 {
                         continue;
                     }
+                    rt.echo.release(&mut echoes, rt_idx, rt.ch, s, tick);
                     if let Some(midi_note) = rt.currently_playing_midi[s].take() {
                         MidiEngine::send_raw(&conn, &[0x80 | rt.ch, midi_note, 0]);
                     }
@@ -1125,6 +1266,23 @@ fn run_playback_loop(
                     rt.cur_vel
                 };
                 MidiEngine::send_raw(&conn, &[0x90 | rt.ch, midi_note, vel]);
+                if let Some(fx) = rt.echo.fx {
+                    for r in fx.repeats(vel, cur_bpm, TICKS_PER_SPACE, rt.echo.own.len()) {
+                        next_echo_id += 1;
+                        echoes.entry(tick + r.offset).or_default().push(Echo {
+                            rt_idx,
+                            id: next_echo_id,
+                            ch: rt.echo.channel(r.slot, rt.ch),
+                            note: midi_note,
+                            start: Some((r.velocity, rt.echo.bank, rt.echo.program)),
+                        });
+                        rt.echo.held[s].push((next_echo_id, r, midi_note));
+                    }
+                    if is_muted {
+                        // A dead note is only a few ticks long, and so are its repeats.
+                        rt.echo.release(&mut echoes, rt_idx, rt.ch, s, tick + 6);
+                    }
+                }
                 if is_muted {
                     rt.currently_playing_midi[s] = None;
                     let conn_off = Arc::clone(&conn);
@@ -1143,6 +1301,43 @@ fn run_playback_loop(
                     *active = rt.currently_playing_midi;
                 }
             }
+        }
+
+        if tick == end_tick {
+            // The song is over: let go of held notes and play out any remaining repeats.
+            for (rt_idx, rt) in runtimes.iter_mut().enumerate() {
+                for s in 0..8 {
+                    rt.echo.release(&mut echoes, rt_idx, rt.ch, s, tick);
+                    if let Some(midi_note) = rt.currently_playing_midi[s].take() {
+                        MidiEngine::send_raw(&conn, &[0x80 | rt.ch, midi_note, 0]);
+                    }
+                }
+            }
+        }
+
+        for e in echo_ons {
+            let Some((vel, bank, program)) = e.start else { continue };
+            let rt = &mut runtimes[e.rt_idx];
+            let silenced = live_mix
+                .lock()
+                .ok()
+                .and_then(|mix| mix.silenced.get(rt.ti).copied())
+                .unwrap_or(false);
+            if silenced {
+                continue;
+            }
+            // Repeats keep the instrument their note was played with.
+            if let Some(slot) = rt.echo.own.iter().position(|c| *c == e.ch) {
+                if rt.echo.sent[slot] != Some((bank, program)) {
+                    rt.echo.sent[slot] = Some((bank, program));
+                    if enable_bank {
+                        MidiEngine::send_raw(&conn, &[0xB0 | e.ch, 0x00, bank]);
+                    }
+                    MidiEngine::send_raw(&conn, &[0xC0 | e.ch, program]);
+                }
+            }
+            MidiEngine::send_raw(&conn, &[0x90 | e.ch, e.note, vel]);
+            rt.echo.sounding.entry((e.ch, e.note)).or_default().insert(e.id);
         }
     }
 

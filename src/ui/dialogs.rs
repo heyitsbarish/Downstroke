@@ -40,8 +40,9 @@ use crate::ui::widgets::{
     modern_primary_button, modern_searchable_combo, modern_searchable_combo_resp,
     modern_secondary_button, modern_section_header, modern_slider_f32, modern_slider_f64,
     modern_slider_i16, modern_slider_u8, modern_tabs, modern_text_input, modern_window,
-    modern_window_resizable, ThemePalette,
+    fs, modern_window_resizable, px, ThemePalette, DIALOG_PAD_2X,
 };
+use crate::delay::{DelayFx, DelayTime, MAX_MS, MIN_MS, NOTE_TIMES};
 use egui::Context;
 use egui_phosphor::regular as icon;
 use midly::Smf;
@@ -277,6 +278,7 @@ pub enum TrackEffectFocus {
     Chorus,
     ExtCc7,
     ExtCc11,
+    ExtDelay,
     ExtTitle,
     ExtColor,
 }
@@ -336,6 +338,8 @@ pub enum ActiveDialog {
         ext_cc7_val: u8,
         en_ext_cc11: bool,
         ext_cc11_val: u8,
+        en_ext_delay: bool,
+        ext_delay_val: DelayFx,
         en_ext_title: bool,
         ext_title_val: String,
         en_ext_color: bool,
@@ -483,6 +487,81 @@ impl Default for ActiveDialog {
     }
 }
 
+/// The Delay section of the Track Effects dialog.
+fn delay_controls(
+    ui: &mut egui::Ui,
+    palette: &ThemePalette,
+    enabled: &mut bool,
+    fx: &mut DelayFx,
+    focus_req: TrackEffectFocus,
+) {
+    ui.add_space(6.0);
+    let head = modern_checkbox(ui, palette, enabled, "Delay [Y]: repeats each note from here on");
+    if focus_req == TrackEffectFocus::ExtDelay {
+        head.scroll_to_me(None);
+    }
+    if !*enabled {
+        return;
+    }
+    egui::Grid::new("fx_delay_grid")
+        .num_columns(4)
+        .spacing([12.0, 10.0])
+        .show(ui, |ui| {
+            form_label(ui, palette, "Time");
+            let current = fx.time_label();
+            let shown = if matches!(fx.time, DelayTime::Ms(_)) { "Milliseconds" } else { current.as_str() };
+            modern_combo(ui, palette, "fx_delay_time", px(170.0), shown, |ui| {
+                for (i, (_, label, _)) in NOTE_TIMES.iter().enumerate() {
+                    ui.selectable_value(&mut fx.time, DelayTime::Note(i), *label);
+                }
+                let is_ms = matches!(fx.time, DelayTime::Ms(_));
+                if ui.selectable_label(is_ms, "Milliseconds").clicked() && !is_ms {
+                    fx.time = DelayTime::Ms(350);
+                }
+            });
+            if let DelayTime::Ms(ms) = &mut fx.time {
+                ui.horizontal(|ui| {
+                    modern_number_box(ui, palette, ms, MIN_MS..=MAX_MS, px(64.0));
+                    form_label(ui, palette, "ms");
+                });
+            } else {
+                ui.label("");
+            }
+            modern_checkbox(ui, palette, &mut fx.ping_pong, "Ping pong (left / right)");
+            ui.end_row();
+
+            form_label(ui, palette, "Feedback");
+            modern_slider_u8(ui, palette, &mut fx.feedback, 0, 100, px(170.0));
+            modern_number_box(ui, palette, &mut fx.feedback, 0..=100, px(64.0));
+            form_label(ui, palette, "How long the repeats last");
+            ui.end_row();
+
+            form_label(ui, palette, "Mix");
+            modern_slider_u8(ui, palette, &mut fx.mix, 0, 100, px(170.0));
+            modern_number_box(ui, palette, &mut fx.mix, 0..=100, px(64.0));
+            form_label(ui, palette, "Volume of the first repeat");
+            ui.end_row();
+        });
+    let levels = fx.levels();
+    let summary = if levels.is_empty() {
+        "Off: notes from here on have no repeats.".to_string()
+    } else {
+        let shown: Vec<String> = levels
+            .iter()
+            .take(6)
+            .map(|l| format!("{}%", (l * 100.0).round().max(1.0)))
+            .collect();
+        format!(
+            "{} repeat{}: {}{}",
+            levels.len(),
+            if levels.len() == 1 { "" } else { "s" },
+            shown.join(", "),
+            if levels.len() > 6 { "…" } else { "" }
+        )
+    };
+    form_label(ui, palette, &summary);
+}
+
 pub fn render_active_dialog(
     ctx: &Context,
     dlg: &mut ActiveDialog,
@@ -520,11 +599,11 @@ pub fn render_active_dialog(
                 540.0,
                 |ui, win_w| {
                     modern_body(ui, 14, 10, |ui| {
-                        let inner_w = win_w - 28.0;
+                        let inner_w = win_w - DIALOG_PAD_2X;
                         ui.set_width(inner_w);
                         egui::ScrollArea::vertical()
                             .id_salt("title_comments_scroll")
-                            .max_height(500.0)
+                            .max_height(px(500.0))
                             .show(ui, |ui| {
                                 ui.set_width(inner_w);
                                 if editor.song.ext_integrity_status == IntegrityStatus::Modified {
@@ -569,7 +648,7 @@ pub fn render_active_dialog(
                                     ui.add_space(4.0);
                                 }
 
-                                let field_w = (inner_w - 110.0).max(200.0);
+                                let field_w = (inner_w - px(110.0)).max(200.0);
                                 egui::Grid::new("meta_grid")
                                     .num_columns(2)
                                     .spacing([10.0, 5.0])
@@ -670,14 +749,14 @@ pub fn render_active_dialog(
                                                 ui,
                                                 &palette,
                                                 bpm_decimal_text,
-                                                92.0,
+                                                px(92.0),
                                                 &format!("{}", editor.song.initial_tempo),
                                             );
                                             ui.label(
                                                 egui::RichText::new(
                                                     "Overrides integer BPM (30.0–500.0)",
                                                 )
-                                                .size(11.0)
+                                                .size(fs(11.0))
                                                 .color(palette.text_muted),
                                             );
                                         });
@@ -722,7 +801,7 @@ pub fn render_active_dialog(
                                         let bar_num = editor.song.bar_number_for_plain(sec.space);
                                         ui.label(
                                             egui::RichText::new(format!("B{bar_num}"))
-                                                .size(11.5)
+                                                .size(fs(11.5))
                                                 .color(palette.text_muted),
                                         );
                                         modern_number_box(
@@ -730,9 +809,9 @@ pub fn render_active_dialog(
                                             &palette,
                                             &mut sec.space,
                                             0..=max_space,
-                                            68.0,
+                                            px(68.0),
                                         );
-                                        modern_text_input(ui, &palette, &mut sec.name, 140.0, "");
+                                        modern_text_input(ui, &palette, &mut sec.name, px(140.0), "");
                                         let mut rgb = sec
                                             .color
                                             .as_deref()
@@ -780,7 +859,7 @@ pub fn render_active_dialog(
                                         ui,
                                         &palette,
                                         new_section_name,
-                                        136.0,
+                                        px(136.0),
                                         "Verse, Chorus...",
                                     );
                                     modern_number_box(
@@ -788,7 +867,7 @@ pub fn render_active_dialog(
                                         &palette,
                                         new_section_space,
                                         0..=max_space,
-                                        64.0,
+                                        px(64.0),
                                     );
                                     if ui.small_button("Use Cursor").clicked() {
                                         *new_section_space = editor.current_track().map_or(
@@ -800,7 +879,7 @@ pub fn render_active_dialog(
                                         ui,
                                         &palette,
                                         new_section_color,
-                                        76.0,
+                                        px(76.0),
                                         "#RRGGBB",
                                     );
                                     if modern_secondary_button(ui, &palette, "Add").clicked() {
@@ -845,7 +924,7 @@ pub fn render_active_dialog(
                                     egui::RichText::new(format!(
                                         "Extended comment size: {est_bytes} / {MAX_COMMENT_BYTES} bytes ({pct:.1}%)"
                                     ))
-                                    .size(11.0)
+                                    .size(fs(11.0))
                                     .color(budget_col),
                                 );
                             });
@@ -1218,6 +1297,8 @@ pub fn render_active_dialog(
             ext_cc7_val,
             en_ext_cc11,
             ext_cc11_val,
+            en_ext_delay,
+            ext_delay_val,
             en_ext_title,
             ext_title_val,
             en_ext_color,
@@ -1253,6 +1334,8 @@ pub fn render_active_dialog(
                         TrackEffectFocus::ExtCc7
                     } else if i.key_pressed(egui::Key::E) {
                         TrackEffectFocus::ExtCc11
+                    } else if i.key_pressed(egui::Key::Y) {
+                        TrackEffectFocus::ExtDelay
                     } else if i.key_pressed(egui::Key::N) {
                         TrackEffectFocus::ExtTitle
                     } else if i.key_pressed(egui::Key::K) {
@@ -1276,6 +1359,7 @@ pub fn render_active_dialog(
                 TrackEffectFocus::Chorus => *en_chorus = true,
                 TrackEffectFocus::ExtCc7 => *en_ext_cc7 = true,
                 TrackEffectFocus::ExtCc11 => *en_ext_cc11 = true,
+                TrackEffectFocus::ExtDelay => *en_ext_delay = true,
                 TrackEffectFocus::ExtTitle => *en_ext_title = true,
                 TrackEffectFocus::ExtColor => *en_ext_color = true,
                 TrackEffectFocus::Controller | TrackEffectFocus::None => {}
@@ -1304,7 +1388,7 @@ pub fn render_active_dialog(
                                 modern_checkbox(ui, &palette, en_tempo, "Tempo (T):");
                                 let r = ui
                                     .add_enabled_ui(*en_tempo, |ui| {
-                                        modern_number_box(ui, &palette, tempo_val, 30..=500, 68.0)
+                                        modern_number_box(ui, &palette, tempo_val, 30..=500, px(68.0))
                                     })
                                     .inner;
                                 if focus_req == TrackEffectFocus::Tempo {
@@ -1396,7 +1480,7 @@ pub fn render_active_dialog(
                                             ui,
                                             &palette,
                                             "fx_prog_combo",
-                                            210.0,
+                                            px(210.0),
                                             format!("{cur_em} {}: {cur_n}", *prog_val),
                                             prog_val,
                                             &items,
@@ -1422,7 +1506,7 @@ pub fn render_active_dialog(
                                 });
                                 let r = ui
                                     .add_enabled_ui(*en_instr && *use_bank, |ui| {
-                                        modern_number_box(ui, &palette, bank_val, 0..=127, 62.0)
+                                        modern_number_box(ui, &palette, bank_val, 0..=127, px(62.0))
                                     })
                                     .inner;
                                 if enter_pressed && r.lost_focus() {
@@ -1434,11 +1518,11 @@ pub fn render_active_dialog(
                             cols[0].horizontal(|ui| {
                                 modern_checkbox(ui, &palette, en_volume, "Volume (V):");
                                 ui.add_enabled_ui(*en_volume, |ui| {
-                                    modern_slider_u8(ui, &palette, vol_val, 0, 127, 132.0);
+                                    modern_slider_u8(ui, &palette, vol_val, 0, 127, px(132.0));
                                 });
                                 let r = ui
                                     .add_enabled_ui(*en_volume, |ui| {
-                                        modern_number_box(ui, &palette, vol_val, 0..=127, 58.0)
+                                        modern_number_box(ui, &palette, vol_val, 0..=127, px(58.0))
                                     })
                                     .inner;
                                 if focus_req == TrackEffectFocus::Volume {
@@ -1485,7 +1569,7 @@ pub fn render_active_dialog(
                                             pb_val,
                                             -2400,
                                             2400,
-                                            136.0,
+                                            px(136.0),
                                         );
                                     });
                                     let r = ui
@@ -1495,7 +1579,7 @@ pub fn render_active_dialog(
                                                 &palette,
                                                 pb_val,
                                                 -2400..=2400,
-                                                64.0,
+                                                px(64.0),
                                             )
                                         })
                                         .inner;
@@ -1509,11 +1593,11 @@ pub fn render_active_dialog(
 
                                     modern_checkbox(ui, &palette, en_modulation, "Modulation (M):");
                                     ui.add_enabled_ui(*en_modulation, |ui| {
-                                        modern_slider_u8(ui, &palette, mod_val, 0, 127, 136.0);
+                                        modern_slider_u8(ui, &palette, mod_val, 0, 127, px(136.0));
                                     });
                                     let r = ui
                                         .add_enabled_ui(*en_modulation, |ui| {
-                                            modern_number_box(ui, &palette, mod_val, 0..=127, 64.0)
+                                            modern_number_box(ui, &palette, mod_val, 0..=127, px(64.0))
                                         })
                                         .inner;
                                     if focus_req == TrackEffectFocus::Modulation {
@@ -1526,11 +1610,11 @@ pub fn render_active_dialog(
 
                                     modern_checkbox(ui, &palette, en_pan, "Pan (P):");
                                     ui.add_enabled_ui(*en_pan, |ui| {
-                                        modern_slider_u8(ui, &palette, pan_val, 0, 127, 136.0);
+                                        modern_slider_u8(ui, &palette, pan_val, 0, 127, px(136.0));
                                     });
                                     let r = ui
                                         .add_enabled_ui(*en_pan, |ui| {
-                                            modern_number_box(ui, &palette, pan_val, 0..=127, 64.0)
+                                            modern_number_box(ui, &palette, pan_val, 0..=127, px(64.0))
                                         })
                                         .inner;
                                     if focus_req == TrackEffectFocus::Pan
@@ -1545,7 +1629,7 @@ pub fn render_active_dialog(
 
                                     modern_checkbox(ui, &palette, en_reverb, "Reverb (R):");
                                     ui.add_enabled_ui(*en_reverb, |ui| {
-                                        modern_slider_u8(ui, &palette, reverb_val, 0, 127, 136.0);
+                                        modern_slider_u8(ui, &palette, reverb_val, 0, 127, px(136.0));
                                     });
                                     let r = ui
                                         .add_enabled_ui(*en_reverb, |ui| {
@@ -1554,7 +1638,7 @@ pub fn render_active_dialog(
                                                 &palette,
                                                 reverb_val,
                                                 0..=127,
-                                                64.0,
+                                                px(64.0),
                                             )
                                         })
                                         .inner;
@@ -1568,7 +1652,7 @@ pub fn render_active_dialog(
 
                                     modern_checkbox(ui, &palette, en_chorus, "Chorus (C):");
                                     ui.add_enabled_ui(*en_chorus, |ui| {
-                                        modern_slider_u8(ui, &palette, chorus_val, 0, 127, 136.0);
+                                        modern_slider_u8(ui, &palette, chorus_val, 0, 127, px(136.0));
                                     });
                                     let r = ui
                                         .add_enabled_ui(*en_chorus, |ui| {
@@ -1577,7 +1661,7 @@ pub fn render_active_dialog(
                                                 &palette,
                                                 chorus_val,
                                                 0..=127,
-                                                64.0,
+                                                px(64.0),
                                             )
                                         })
                                         .inner;
@@ -1610,11 +1694,11 @@ pub fn render_active_dialog(
                                     "Track Volume (CC7) [L]:",
                                 );
                                 ui.add_enabled_ui(*en_ext_cc7, |ui| {
-                                    modern_slider_u8(ui, &palette, ext_cc7_val, 0, 127, 180.0);
+                                    modern_slider_u8(ui, &palette, ext_cc7_val, 0, 127, px(180.0));
                                 });
                                 let r = ui
                                     .add_enabled_ui(*en_ext_cc7, |ui| {
-                                        modern_number_box(ui, &palette, ext_cc7_val, 0..=127, 64.0)
+                                        modern_number_box(ui, &palette, ext_cc7_val, 0..=127, px(64.0))
                                     })
                                     .inner;
                                 if focus_req == TrackEffectFocus::ExtCc7 {
@@ -1632,11 +1716,11 @@ pub fn render_active_dialog(
                                     "Expression (CC11) [E]:",
                                 );
                                 ui.add_enabled_ui(*en_ext_cc11, |ui| {
-                                    modern_slider_u8(ui, &palette, ext_cc11_val, 0, 127, 180.0);
+                                    modern_slider_u8(ui, &palette, ext_cc11_val, 0, 127, px(180.0));
                                 });
                                 let r = ui
                                     .add_enabled_ui(*en_ext_cc11, |ui| {
-                                        modern_number_box(ui, &palette, ext_cc11_val, 0..=127, 64.0)
+                                        modern_number_box(ui, &palette, ext_cc11_val, 0..=127, px(64.0))
                                     })
                                     .inner;
                                 if focus_req == TrackEffectFocus::ExtCc11 {
@@ -1659,7 +1743,7 @@ pub fn render_active_dialog(
                                             ui,
                                             &palette,
                                             ext_title_val,
-                                            200.0,
+                                            px(200.0),
                                             "blank = revert to default",
                                         )
                                     })
@@ -1694,7 +1778,7 @@ pub fn render_active_dialog(
                                                 ui,
                                                 &palette,
                                                 ext_color_val,
-                                                96.0,
+                                                px(96.0),
                                                 "#RRGGBB",
                                             );
                                             if modern_secondary_button(ui, &palette, "Revert")
@@ -1716,6 +1800,7 @@ pub fn render_active_dialog(
                                 ui.label("");
                                 ui.end_row();
                             });
+                        delay_controls(ui, &palette, en_ext_delay, ext_delay_val, focus_req);
                     });
 
                     modern_footer(ui, &palette, win_w, |ui| {
@@ -1827,6 +1912,7 @@ pub fn render_active_dialog(
                         editor.set_track_effects_at(ti, sp, list);
                         let used_ext = *en_ext_cc7
                             || *en_ext_cc11
+                            || *en_ext_delay
                             || *en_ext_title
                             || *en_ext_color;
                         if let Some(tr) = editor.song.tracks.get_mut(ti) {
@@ -1842,6 +1928,12 @@ pub fn render_active_dialog(
                                 editor.last_track_fx_id = Some(track_fx::EXT_CC11);
                             } else {
                                 tr.ext_cc11.remove(&sp);
+                            }
+                            if *en_ext_delay {
+                                tr.ext_delay.insert(sp, *ext_delay_val);
+                                editor.last_track_fx_id = Some(track_fx::EXT_DELAY);
+                            } else {
+                                tr.ext_delay.remove(&sp);
                             }
                             if *en_ext_title {
                                 tr.ext_titles
@@ -1860,7 +1952,7 @@ pub fn render_active_dialog(
                         if used_ext && !options.seen_extended_format_notice {
                             next_dialog = Some(ActiveDialog::ExtendedFormatNotice {
                                 dont_show_again: false,
-                                summary: "Extended track effects (CC7, CC11, title change, or color change) were applied at this space.".to_string(),
+                                summary: "Extended track effects (CC7, CC11, delay, title change, or color change) were applied at this space.".to_string(),
                             });
                         } else {
                             close = true;
@@ -1898,12 +1990,12 @@ pub fn render_active_dialog(
                 460.0,
                 |ui, win_w| {
                     modern_body(ui, 14, 10, |ui| {
-                        let inner_w = win_w - 28.0;
+                        let inner_w = win_w - DIALOG_PAD_2X;
                         ui.set_width(inner_w);
                         ui.horizontal_top(|ui| {
                             // Left Column: Fade target checkboxes
                             ui.vertical(|ui| {
-                                ui.set_width(172.0);
+                                ui.set_width(px(172.0));
                                 modern_section_header(ui, &palette, "Fade", None, false);
                                 let mut cc_changed = false;
                                 cc_changed |=
@@ -1987,7 +2079,7 @@ pub fn render_active_dialog(
                                             &palette,
                                             from_val,
                                             val_range.clone(),
-                                            82.0,
+                                            px(82.0),
                                         );
                                         if *fade_pitch_bend && from_resp.drag_stopped() {
                                             *from_val = ((*from_val as f32 / 50.0).round() as i32
@@ -2009,7 +2101,7 @@ pub fn render_active_dialog(
                                             &palette,
                                             to_val,
                                             val_range,
-                                            82.0,
+                                            px(82.0),
                                         );
                                         if *fade_pitch_bend && to_resp.drag_stopped() {
                                             *to_val = ((*to_val as f32 / 50.0).round() as i32
@@ -2039,14 +2131,14 @@ pub fn render_active_dialog(
                                 ui.horizontal(|ui| {
                                     ui.add_enabled_ui(*increase_res && !has_atr, |ui| {
                                         modern_slider_u8(
-                                            ui, &palette, res_mult, 2, 10, 148.0,
+                                            ui, &palette, res_mult, 2, 10, px(148.0),
                                         );
                                         modern_number_box(
-                                            ui, &palette, res_mult, 2..=10, 50.0,
+                                            ui, &palette, res_mult, 2..=10, px(50.0),
                                         );
                                         ui.label(
                                             egui::RichText::new("x")
-                                                .size(12.0)
+                                                .size(fs(12.0))
                                                 .color(palette.text_muted),
                                         );
                                     });
@@ -2158,17 +2250,17 @@ pub fn render_active_dialog(
                 360.0,
                 |ui, win_w| {
                     modern_body(ui, 14, 10, |ui| {
-                        let inner_w = win_w - 28.0;
+                        let inner_w = win_w - DIALOG_PAD_2X;
                         ui.set_width(inner_w);
                         form_label(ui, &palette, "Tempo (BPM):");
                         ui.horizontal(|ui| {
                             let mut bpm_i16 = *bpm as i16;
-                            if modern_slider_i16(ui, &palette, &mut bpm_i16, 30, 500, 240.0)
+                            if modern_slider_i16(ui, &palette, &mut bpm_i16, 30, 500, px(240.0))
                                 .changed()
                             {
                                 *bpm = bpm_i16.clamp(30, 500) as u16;
                             }
-                            modern_number_box(ui, &palette, bpm, 30..=500, 68.0);
+                            modern_number_box(ui, &palette, bpm, 30..=500, px(68.0));
                         });
                         ui.add_space(2.0);
                         ui.horizontal(|ui| {
@@ -2245,7 +2337,7 @@ pub fn render_active_dialog(
                 if cfg!(target_os = "macos") { "Downstroke Settings & About" } else { "Rabit Options & About" },
                 820.0,
                 |ui, win_w| {
-                    let left_w = 548.0_f32;
+                    let left_w = px(548.0_f32);
                     let right_w = (win_w - left_w).max(220.0);
                     let mut left_bottom_y = 0.0_f32;
                     let mut pane_top_y = 0.0_f32;
@@ -2274,7 +2366,7 @@ pub fn render_active_dialog(
                                     );
 
                                     modern_body(ui, 14, 10, |ui| {
-                                        let inner_w = left_w - 28.0;
+                                        let inner_w = left_w - DIALOG_PAD_2X;
                                         ui.set_width(inner_w);
                                         match tab {
                                             OptionsTab::General => {
@@ -2445,7 +2537,7 @@ pub fn render_active_dialog(
                                                         ui,
                                                         &palette,
                                                         "opt_theme_sel",
-                                                        190.0,
+                                                        px(190.0),
                                                         draft.active_theme_name.clone(),
                                                         |ui| {
                                                             for t in &draft.themes {
@@ -2508,7 +2600,7 @@ pub fn render_active_dialog(
                                                         ui,
                                                         &palette,
                                                         new_theme_name,
-                                                        230.0,
+                                                        px(230.0),
                                                         "New custom theme name...",
                                                     );
                                                     if modern_secondary_button(
@@ -2582,7 +2674,7 @@ pub fn render_active_dialog(
                                                             "Themes (colors, fonts, padding) save individually to %APPDATA%\\rabit\\themes\\."
                                                         },
                                                     )
-                                                    .size(10.5)
+                                                    .size(fs(10.5))
                                                     .color(palette.text_muted),
                                                 );
                                                 let (div_r, _) = ui.allocate_exact_size(
@@ -2606,7 +2698,7 @@ pub fn render_active_dialog(
                                                         // Color Swatches
                                                         let colors_resp = ui
                                                             .vertical(|ui| {
-                                                                ui.set_width(262.0);
+                                                                ui.set_width(px(256.0));
                                                                 let c = &mut active.colors;
                                                                 egui::Grid::new("color_pickers")
                                                                     .num_columns(2)
@@ -2651,7 +2743,7 @@ pub fn render_active_dialog(
                                                         // Fonts & Horizontal Spacing saved inside this Theme
                                                         let fonts_resp = ui
                                                             .vertical(|ui| {
-                                                                ui.set_width(236.0);
+                                                                ui.set_width(px(236.0));
                                                                 modern_section_header(
                                                                     ui,
                                                                     &palette,
@@ -2672,7 +2764,7 @@ pub fn render_active_dialog(
                                                                         9.0,
                                                                         20.0,
                                                                         0.5,
-                                                                        168.0,
+                                                                        px(168.0),
                                                                     );
                                                                     ui.label(
                                                                         egui::RichText::new(
@@ -2682,7 +2774,7 @@ pub fn render_active_dialog(
                                                                                     .font_normal_size
                                                                             ),
                                                                         )
-                                                                        .size(11.5)
+                                                                        .size(fs(11.5))
                                                                         .color(palette.text_muted),
                                                                     );
                                                                 });
@@ -2699,7 +2791,7 @@ pub fn render_active_dialog(
                                                                         8.0,
                                                                         16.0,
                                                                         0.5,
-                                                                        168.0,
+                                                                        px(168.0),
                                                                     );
                                                                     ui.label(
                                                                         egui::RichText::new(
@@ -2709,7 +2801,7 @@ pub fn render_active_dialog(
                                                                                     .font_small_size
                                                                             ),
                                                                         )
-                                                                        .size(11.5)
+                                                                        .size(fs(11.5))
                                                                         .color(palette.text_muted),
                                                                     );
                                                                 });
@@ -2727,7 +2819,7 @@ pub fn render_active_dialog(
                                                                         0.0,
                                                                         20.0,
                                                                         0.5,
-                                                                        168.0,
+                                                                        px(168.0),
                                                                     );
                                                                     ui.label(
                                                                         egui::RichText::new(
@@ -2737,7 +2829,7 @@ pub fn render_active_dialog(
                                                                                     .horizontal_padding
                                                                             ),
                                                                         )
-                                                                        .size(11.5)
+                                                                        .size(fs(11.5))
                                                                         .color(palette.text_muted),
                                                                     );
                                                                 });
@@ -2826,7 +2918,7 @@ pub fn render_active_dialog(
                                                         ui,
                                                         &palette,
                                                         "opt_midi_port",
-                                                        230.0,
+                                                        px(230.0),
                                                         sel_lbl,
                                                         |ui| {
                                                             ui.selectable_value(
@@ -2921,7 +3013,7 @@ pub fn render_active_dialog(
                                                         } else {
                                                             draft.preferred_midi_port.clone()
                                                         };
-                                                        modern_combo(ui, &palette, "opt_midi_port", 260.0, sel_lbl, |ui| {
+                                                        modern_combo(ui, &palette, "opt_midi_port", px(260.0), sel_lbl, |ui| {
                                                             ui.selectable_value(
                                                                 &mut draft.preferred_midi_port,
                                                                 String::new(),
@@ -3006,14 +3098,14 @@ pub fn render_active_dialog(
                                                                 &mut draft.metronome_volume,
                                                                 0,
                                                                 127,
-                                                                170.0,
+                                                                px(170.0),
                                                             );
                                                             modern_number_box(
                                                                 ui,
                                                                 &palette,
                                                                 &mut draft.metronome_volume,
                                                                 0..=127,
-                                                                56.0,
+                                                                px(56.0),
                                                             );
                                                         });
                                                         ui.end_row();
@@ -3057,7 +3149,7 @@ pub fn render_active_dialog(
                                                             ui,
                                                             &palette,
                                                             "opt_metro_drum",
-                                                            234.0,
+                                                            px(234.0),
                                                             drum_lbl,
                                                             &mut draft.metronome_drum,
                                                             &drum_items,
@@ -3078,7 +3170,7 @@ pub fn render_active_dialog(
                                                                 &mut dur_f,
                                                                 100.0,
                                                                 5000.0,
-                                                                140.0,
+                                                                px(140.0),
                                                             )
                                                             .changed()
                                                             {
@@ -3093,11 +3185,11 @@ pub fn render_active_dialog(
                                                                 &palette,
                                                                 &mut draft.preview_note_duration_ms,
                                                                 100..=5000,
-                                                                62.0,
+                                                                px(62.0),
                                                             );
                                                             ui.label(
                                                                 egui::RichText::new("ms")
-                                                                    .size(11.5)
+                                                                    .size(fs(11.5))
                                                                     .color(palette.text_muted),
                                                             );
                                                         })
@@ -3114,7 +3206,7 @@ pub fn render_active_dialog(
                                                         egui::RichText::new(
                                                             "MIDI stores only note pitches and timing—these options control tuning selection, quantization, note preservation, and optional guitar fingering.",
                                                         )
-                                                        .size(11.0)
+                                                        .size(fs(11.0))
                                                         .color(palette.text_muted),
                                                     )
                                                     .wrap_mode(egui::TextWrapMode::Wrap),
@@ -3123,14 +3215,14 @@ pub fn render_active_dialog(
                                                 ui.horizontal(|ui| {
                                                     ui.label(
                                                         egui::RichText::new("Documentation:")
-                                                            .size(11.0)
+                                                            .size(fs(11.0))
                                                             .color(palette.text_muted),
                                                     );
                                                     ui.hyperlink_to(
                                                         egui::RichText::new(
                                                             "Rabit's MIDI Importer (Wiki)",
                                                         )
-                                                        .size(11.0)
+                                                        .size(fs(11.0))
                                                         .color(palette.accent),
                                                         "https://github.com/Roph/Rabit/wiki/Rabit's-MIDI-Importer",
                                                     );
@@ -3213,7 +3305,7 @@ pub fn render_active_dialog(
                                                                 ui,
                                                                 &palette,
                                                                 "opt_midi_user_tuning_mode",
-                                                                255.0,
+                                                                px(255.0),
                                                                 cur_lbl,
                                                                 |ui| {
                                                                     ui.selectable_value(
@@ -3344,7 +3436,7 @@ pub fn render_active_dialog(
                                                                             ui,
                                                                             &palette,
                                                                             "opt_midi_stop_gap",
-                                                                            46.0,
+                                                                            px(46.0),
                                                                             format!(
                                                                                 "{}",
                                                                                 draft
@@ -3364,7 +3456,7 @@ pub fn render_active_dialog(
                                                                     });
                                                                     ui.label(
                                                                         egui::RichText::new("spaces")
-                                                                            .size(12.0)
+                                                                            .size(fs(12.0))
                                                                             .color(palette.text),
                                                                     );
                                                                 },
@@ -3383,7 +3475,7 @@ pub fn render_active_dialog(
                                                                 egui::RichText::new(
                                                                     "Fretboard ergonomics and guitar articulations activate automatically on plucked instruments & guitar-like tunings. Non-guitar tracks (Piano, Synth, Strings, Drums, and wide custom tunings) automatically bypass them so notes stay unclipped.",
                                                                 )
-                                                                .size(11.0)
+                                                                .size(fs(11.0))
                                                                 .color(palette.text_muted),
                                                             )
                                                             .wrap_mode(egui::TextWrapMode::Wrap),
@@ -3453,7 +3545,7 @@ pub fn render_active_dialog(
                                                                 egui::RichText::new(
                                                                     "e.g. tight bass lines where each new note stops previous ones",
                                                                 )
-                                                                .size(10.5)
+                                                                .size(fs(10.5))
                                                                 .color(palette.text_muted),
                                                             );
                                                         });
@@ -3470,7 +3562,7 @@ pub fn render_active_dialog(
                                                                 egui::RichText::new(
                                                                     "May interfere with genuine staccato notes",
                                                                 )
-                                                                .size(10.5)
+                                                                .size(fs(10.5))
                                                                 .color(palette.text_muted),
                                                             );
                                                         });
@@ -3536,7 +3628,7 @@ pub fn render_active_dialog(
                                                         .show(ui, |ui| {
                                                             egui::ScrollArea::vertical()
                                                                 .id_salt("opt_sample_songs_scroll")
-                                                                .max_height(240.0)
+                                                                .max_height(px(240.0))
                                                                 .min_scrolled_height(240.0)
                                                                 .auto_shrink([false, true])
                                                                 .show(ui, |ui| {
@@ -3582,7 +3674,7 @@ pub fn render_active_dialog(
                                     egui::Frame::new()
                                         .inner_margin(egui::Margin::symmetric(14, 14))
                                         .show(ui, |ui| {
-                                            ui.set_width((right_w - 28.0).max(160.0));
+                                            ui.set_width((right_w - DIALOG_PAD_2X).max(160.0));
                                             ui.spacing_mut().item_spacing = egui::Vec2::new(6.0, 4.0);
                                             #[cfg(not(target_os = "macos"))]
                                             {
@@ -3632,7 +3724,7 @@ pub fn render_active_dialog(
                                                                 "Rabit {}",
                                                                 env!("CARGO_PKG_VERSION")
                                                             ))
-                                                            .size(18.0)
+                                                            .size(fs(18.0))
                                                             .strong()
                                                             .color(palette.text),
                                                         )
@@ -3698,7 +3790,7 @@ pub fn render_active_dialog(
                                                         "Written with Gemini, in Rust",
                                                     )
                                                     .italics()
-                                                    .size(11.0)
+                                                    .size(fs(11.0))
                                                     .color(palette.text_muted),
                                                 );
                                                 ui.horizontal_wrapped(|ui| {
@@ -3708,19 +3800,19 @@ pub fn render_active_dialog(
                                                             ".tbt support thanks to ",
                                                         )
                                                         .italics()
-                                                        .size(11.0)
+                                                        .size(fs(11.0))
                                                         .color(palette.text_muted),
                                                     );
                                                     ui.hyperlink_to(
                                                         egui::RichText::new("Brenton Bostick")
                                                             .italics()
-                                                            .size(11.0),
+                                                            .size(fs(11.0)),
                                                         "https://github.com/bostick/tabit-file-format",
                                                     );
                                                     ui.label(
                                                         egui::RichText::new("'s research.")
                                                             .italics()
-                                                            .size(11.0)
+                                                            .size(fs(11.0))
                                                             .color(palette.text_muted),
                                                     );
                                                 });
@@ -3760,7 +3852,7 @@ pub fn render_active_dialog(
                                                         "Downstroke {}",
                                                         include_str!("../../macos/VERSION").trim()
                                                     ))
-                                                    .size(18.0)
+                                                    .size(fs(18.0))
                                                     .strong()
                                                     .color(palette.text),
                                                 );
@@ -3852,19 +3944,19 @@ pub fn render_active_dialog(
                 300.0,
                 |ui, win_w| {
                     modern_body(ui, 14, 10, |ui| {
-                        ui.set_width(win_w - 28.0);
+                        ui.set_width(win_w - DIALOG_PAD_2X);
                         egui::Grid::new("new_song_grid")
                             .num_columns(2)
                             .spacing([12.0, 6.0])
                             .show(ui, |ui| {
                                 form_label(ui, &palette, "Spaces per bar:");
-                                modern_number_box(ui, &palette, spaces_per_bar, 4..=64, 84.0);
+                                modern_number_box(ui, &palette, spaces_per_bar, 4..=64, px(84.0));
                                 ui.end_row();
                                 form_label(ui, &palette, "Number of bars:");
-                                modern_number_box(ui, &palette, num_bars, 1..=256, 84.0);
+                                modern_number_box(ui, &palette, num_bars, 1..=256, px(84.0));
                                 ui.end_row();
                                 form_label(ui, &palette, "Initial tempo (BPM):");
-                                modern_number_box(ui, &palette, tempo, 30..=500, 84.0);
+                                modern_number_box(ui, &palette, tempo, 30..=500, px(84.0));
                                 ui.end_row();
                             });
                     });
@@ -3903,11 +3995,11 @@ pub fn render_active_dialog(
                     let mut action_del: Option<usize> = None;
                     let ch_map = editor.song.compute_midi_channel_map();
                     modern_body(ui, 14, 10, |ui| {
-                        let inner_w = win_w - 28.0;
+                        let inner_w = win_w - DIALOG_PAD_2X;
                         ui.set_width(inner_w);
                         egui::ScrollArea::vertical()
                             .id_salt("move_tracks_scroll")
-                            .max_height(340.0)
+                            .max_height(px(340.0))
                             .show(ui, |ui| {
                                 ui.set_width(inner_w);
                                 for i in 0..count {
@@ -4028,7 +4120,7 @@ pub fn render_active_dialog(
                 520.0,
                 |ui, win_w| {
                     modern_body(ui, 14, 10, |ui| {
-                        let inner_w = win_w - 28.0;
+                        let inner_w = win_w - DIALOG_PAD_2X;
                         ui.set_width(inner_w);
 
                         // Top dropdown: what to do with source tracks
@@ -4041,7 +4133,7 @@ pub fn render_active_dialog(
                                 MergeSourceAction::Keep => "Keep source tracks",
                             };
                             egui::ComboBox::from_id_salt("merge_source_action_cb")
-                                .width(270.0)
+                                .width(px(270.0))
                                 .selected_text(action_label)
                                 .show_ui(ui, |ui| {
                                     ui.selectable_value(
@@ -4062,7 +4154,7 @@ pub fn render_active_dialog(
                         ui.add_space(4.0);
                         egui::ScrollArea::vertical()
                             .id_salt("merge_tracks_src_scroll")
-                            .max_height(210.0)
+                            .max_height(px(210.0))
                             .show(ui, |ui| {
                                 ui.set_width(inner_w);
                                 for i in 0..track_count {
@@ -4088,6 +4180,7 @@ pub fn render_active_dialog(
                                         .sum::<usize>()
                                         + tr.ext_cc7.len()
                                         + tr.ext_cc11.len()
+                                        + tr.ext_delay.len()
                                         + tr.ext_titles.len()
                                         + tr.ext_colors.len();
                                     let title_part = tr
@@ -4153,7 +4246,7 @@ pub fn render_active_dialog(
                                 }
                             };
                             egui::ComboBox::from_id_salt("merge_dest_cb")
-                                .width((inner_w - 92.0).max(180.0))
+                                .width((inner_w - px(92.0)).max(180.0))
                                 .selected_text(dest_label)
                                 .show_ui(ui, |ui| {
                                     if ui
@@ -4225,7 +4318,7 @@ pub fn render_active_dialog(
                                 egui::RichText::new(
                                     "Existing notes on the destination track will be preserved and re-mapped together with the source tracks.",
                                 )
-                                .size(11.0)
+                                .size(fs(11.0))
                                 .color(palette.text_muted),
                             );
                         }
@@ -4236,7 +4329,7 @@ pub fn render_active_dialog(
                                 egui::RichText::new(
                                     "Cannot mix drum tracks (Ch 10) with pitched instrument tracks.",
                                 )
-                                .size(11.0)
+                                .size(fs(11.0))
                                 .color(egui::Color32::from_rgb(248, 113, 113)),
                             );
                         } else if custom_type_mismatch {
@@ -4245,7 +4338,7 @@ pub fn render_active_dialog(
                                 egui::RichText::new(
                                     "Custom destination track type (Drum vs. Pitched) must match the selected source tracks.",
                                 )
-                                .size(11.0)
+                                .size(fs(11.0))
                                 .color(egui::Color32::from_rgb(248, 113, 113)),
                             );
                         }
@@ -4278,6 +4371,7 @@ pub fn render_active_dialog(
                         t.track_effects.clear();
                         t.ext_cc7.clear();
                         t.ext_cc11.clear();
+                        t.ext_delay.clear();
                         t.ext_titles.clear();
                         t.ext_colors.clear();
                         t
@@ -4422,16 +4516,16 @@ pub fn render_active_dialog(
                 310.0,
                 |ui, win_w| {
                     modern_body(ui, 14, 10, |ui| {
-                        ui.set_width(win_w - 28.0);
+                        ui.set_width(win_w - DIALOG_PAD_2X);
                         egui::Grid::new("add_bars_grid")
                             .num_columns(2)
                             .spacing([12.0, 6.0])
                             .show(ui, |ui| {
                                 form_label(ui, &palette, "Bars to insert:");
-                                modern_number_box(ui, &palette, num_bars, 1..=128, 84.0);
+                                modern_number_box(ui, &palette, num_bars, 1..=128, px(84.0));
                                 ui.end_row();
                                 form_label(ui, &palette, "Spaces per bar:");
-                                modern_number_box(ui, &palette, spaces_per_bar, 4..=64, 84.0);
+                                modern_number_box(ui, &palette, spaces_per_bar, 4..=64, px(84.0));
                                 ui.end_row();
                             });
                         ui.add_space(4.0);
@@ -4466,10 +4560,10 @@ pub fn render_active_dialog(
                 290.0,
                 |ui, win_w| {
                     modern_body(ui, 14, 10, |ui| {
-                        ui.set_width(win_w - 28.0);
+                        ui.set_width(win_w - DIALOG_PAD_2X);
                         ui.horizontal(|ui| {
                             form_label(ui, &palette, "Spaces per bar:");
-                            modern_number_box(ui, &palette, spaces_per_bar, 4..=64, 84.0);
+                            modern_number_box(ui, &palette, spaces_per_bar, 4..=64, px(84.0));
                         });
                     });
                     modern_footer(ui, &palette, win_w, |ui| {
@@ -4501,10 +4595,10 @@ pub fn render_active_dialog(
                 280.0,
                 |ui, win_w| {
                     modern_body(ui, 14, 10, |ui| {
-                        ui.set_width(win_w - 28.0);
+                        ui.set_width(win_w - DIALOG_PAD_2X);
                         ui.horizontal(|ui| {
                             form_label(ui, &palette, &format!("Bar (1..={max_bar}):"));
-                            modern_number_box(ui, &palette, bar, 1..=max_bar, 84.0);
+                            modern_number_box(ui, &palette, bar, 1..=max_bar, px(84.0));
                         });
                     });
                     modern_footer(ui, &palette, win_w, |ui| {
@@ -4550,14 +4644,14 @@ pub fn render_active_dialog(
                 360.0,
                 |ui, win_w| {
                     modern_body(ui, 14, 10, |ui| {
-                        ui.set_width(win_w - 28.0);
+                        ui.set_width(win_w - DIALOG_PAD_2X);
                         ui.horizontal(|ui| {
                             form_label(ui, &palette, "Repeat Times (jumps back, 1..=99):");
-                            modern_number_box(ui, &palette, count, 1..=99, 68.0);
+                            modern_number_box(ui, &palette, count, 1..=99, px(68.0));
                         });
                         ui.label(
                             egui::RichText::new("1 = jump back once (plays section twice).")
-                                .size(11.0)
+                                .size(fs(11.0))
                                 .color(palette.text_muted),
                         );
                     });
@@ -4604,7 +4698,7 @@ pub fn render_active_dialog(
                     if let Some(sel) = editor.selection {
                         let sel_count = sel.end_space.saturating_sub(sel.start_space) + 1;
                         modern_body(ui, 14, 10, |ui| {
-                            ui.set_width(win_w - 28.0);
+                            ui.set_width(win_w - DIALOG_PAD_2X);
                             ui.radio_value(mode, AtrMode::Half32nd, "32nd note (2:1)");
                             ui.radio_value(mode, AtrMode::Triplet, "Triplet (3:2)");
                             ui.horizontal(|ui| {
@@ -4612,9 +4706,9 @@ pub fn render_active_dialog(
                                 let custom_en = *mode == AtrMode::Custom;
                                 ui.add_enabled_ui(custom_en, |ui| {
                                     form_label(ui, &palette, "Fit");
-                                    modern_number_box(ui, &palette, custom_num, 1..=16, 46.0);
+                                    modern_number_box(ui, &palette, custom_num, 1..=16, px(46.0));
                                     form_label(ui, &palette, "into");
-                                    modern_number_box(ui, &palette, custom_den, 1..=16, 46.0);
+                                    modern_number_box(ui, &palette, custom_den, 1..=16, px(46.0));
                                 });
                             });
                             let space_word = if sel_count == 1 {
@@ -4624,7 +4718,7 @@ pub fn render_active_dialog(
                             };
                             ui.label(
                                 egui::RichText::new(format!("{sel_count} {space_word} selected."))
-                                    .size(11.0)
+                                    .size(fs(11.0))
                                     .color(palette.text_muted),
                             );
                         });
@@ -4638,7 +4732,7 @@ pub fn render_active_dialog(
                         });
                     } else {
                         modern_body(ui, 14, 12, |ui| {
-                            ui.set_width(win_w - 28.0);
+                            ui.set_width(win_w - DIALOG_PAD_2X);
                             ui.add(
                                 egui::Label::new(
                                     "You must select at least 1 space before creating an alternate-time region.",
@@ -4679,11 +4773,11 @@ pub fn render_active_dialog(
                 380.0,
                 |ui, win_w| {
                     modern_body(ui, 14, 12, |ui| {
-                        ui.set_width(win_w - 28.0);
+                        ui.set_width(win_w - DIALOG_PAD_2X);
                         ui.horizontal_top(|ui| {
                             ui.label(
                                 egui::RichText::new(icon::WARNING)
-                                    .size(22.0)
+                                    .size(fs(22.0))
                                     .color(egui::Color32::from_rgb(239, 68, 68)),
                             );
                             ui.add_space(6.0);
@@ -4735,13 +4829,13 @@ pub fn render_active_dialog(
                         tab,
                     );
                     modern_body(ui, 14, 10, |ui| {
-                        ui.set_width(win_w - 28.0);
+                        ui.set_width(win_w - DIALOG_PAD_2X);
                         egui::Grid::new("chord_scale_grid")
                             .num_columns(2)
                             .spacing([12.0, 6.0])
                             .show(ui, |ui| {
                                 form_label(ui, &palette, "Root Fret:");
-                                modern_number_box(ui, &palette, root_fret, 0..=max_fret, 72.0);
+                                modern_number_box(ui, &palette, root_fret, 0..=max_fret, px(72.0));
                                 ui.end_row();
                                 match tab {
                                     HelperTab::Chord => {
@@ -4755,7 +4849,7 @@ pub fn render_active_dialog(
                                             &palette,
                                             start_visual_str,
                                             0..=str_count.saturating_sub(1),
-                                            72.0,
+                                            px(72.0),
                                         );
                                         ui.end_row();
                                         form_label(ui, &palette, "Chord Voicing:");
@@ -4771,7 +4865,7 @@ pub fn render_active_dialog(
                                             ui,
                                             &palette,
                                             "helper_chord_combo",
-                                            170.0,
+                                            px(170.0),
                                             lbl,
                                             chord_idx,
                                             &chord_items,
@@ -4780,7 +4874,7 @@ pub fn render_active_dialog(
                                     }
                                     HelperTab::Scale => {
                                         form_label(ui, &palette, "Spacing (spaces/note):");
-                                        modern_number_box(ui, &palette, step_spaces, 1..=8, 72.0);
+                                        modern_number_box(ui, &palette, step_spaces, 1..=8, px(72.0));
                                         ui.end_row();
                                         form_label(ui, &palette, "Scale Pattern:");
                                         let lbl = SCALE_TEMPLATES
@@ -4795,7 +4889,7 @@ pub fn render_active_dialog(
                                             ui,
                                             &palette,
                                             "helper_scale_combo",
-                                            170.0,
+                                            px(170.0),
                                             lbl,
                                             scale_idx,
                                             &scale_items,
@@ -4871,7 +4965,7 @@ pub fn render_active_dialog(
                 430.0,
                 |ui, win_w| {
                     modern_body(ui, 14, 10, |ui| {
-                        ui.set_width(win_w - 28.0);
+                        ui.set_width(win_w - DIALOG_PAD_2X);
                         ui.horizontal(|ui| {
                             ui.radio_value(all_tracks, true, "All Tracks");
                             ui.add_space(10.0);
@@ -4907,10 +5001,10 @@ pub fn render_active_dialog(
                         } else {
                             Vec::new()
                         };
-                        let name_w = (win_w - 28.0 - 76.0).max(160.0);
+                        let name_w = (win_w - DIALOG_PAD_2X - px(76.0)).max(160.0);
                         egui::ScrollArea::vertical()
                             .id_salt("export_midi_track_names")
-                            .max_height(200.0)
+                            .max_height(px(200.0))
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
                                 for ti in indices_to_show {
@@ -4919,7 +5013,7 @@ pub fn render_active_dialog(
                                             [64.0, 22.0],
                                             egui::Label::new(
                                                 egui::RichText::new(format!("Track {}", ti + 1))
-                                                    .size(11.5)
+                                                    .size(fs(11.5))
                                                     .color(palette.text_muted),
                                             ),
                                         );
@@ -5016,7 +5110,7 @@ pub fn render_active_dialog(
                 |ui, win_w| {
                     let any_selected = selected_tracks.iter().take(track_count).any(|&s| s);
                     modern_body(ui, 14, 10, |ui| {
-                        let inner_w = (win_w - 28.0).max(340.0);
+                        let inner_w = (win_w - DIALOG_PAD_2X).max(340.0);
                         ui.set_width(inner_w);
                         modern_checkbox(
                             ui,
@@ -5035,9 +5129,9 @@ pub fn render_active_dialog(
                         );
                         ui.add_space(4.0);
                         let check_w = 20.0;
-                        let mode_w = 132.0;
-                        let clef_w = 132.0;
-                        let oct_w = 62.0;
+                        let mode_w = px(132.0);
+                        let clef_w = px(132.0);
+                        let oct_w = px(62.0);
                         let label_w =
                             (inner_w - check_w - mode_w - clef_w - oct_w - 36.0).max(120.0);
                         ui.horizontal(|ui| {
@@ -5065,7 +5159,7 @@ pub fn render_active_dialog(
                                 [label_w, 16.0],
                                 egui::Label::new(
                                     egui::RichText::new("Track")
-                                        .size(10.5)
+                                        .size(fs(10.5))
                                         .color(palette.text_muted),
                                 ),
                             );
@@ -5073,7 +5167,7 @@ pub fn render_active_dialog(
                                 [mode_w, 16.0],
                                 egui::Label::new(
                                     egui::RichText::new("Format")
-                                        .size(10.5)
+                                        .size(fs(10.5))
                                         .color(palette.text_muted),
                                 ),
                             );
@@ -5081,7 +5175,7 @@ pub fn render_active_dialog(
                                 [clef_w, 16.0],
                                 egui::Label::new(
                                     egui::RichText::new("Clef")
-                                        .size(10.5)
+                                        .size(fs(10.5))
                                         .color(palette.text_muted),
                                 ),
                             );
@@ -5089,7 +5183,7 @@ pub fn render_active_dialog(
                                 [oct_w, 16.0],
                                 egui::Label::new(
                                     egui::RichText::new("Oct")
-                                        .size(10.5)
+                                        .size(fs(10.5))
                                         .color(palette.text_muted),
                                 ),
                             )
@@ -5100,7 +5194,7 @@ pub fn render_active_dialog(
                         ui.add_space(2.0);
                         egui::ScrollArea::vertical()
                             .id_salt("export_musicxml_track_modes")
-                            .max_height(240.0)
+                            .max_height(px(240.0))
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
                                 for ti in 0..track_count {
@@ -5142,7 +5236,7 @@ pub fn render_active_dialog(
                                             [label_w, 22.0],
                                             egui::Label::new(
                                                 egui::RichText::new(row_label)
-                                                    .size(11.5)
+                                                    .size(fs(11.5))
                                                     .color(name_color),
                                             )
                                             .truncate(),
@@ -5235,7 +5329,7 @@ pub fn render_active_dialog(
                                                     [clef_w, 22.0],
                                                     egui::Label::new(
                                                         egui::RichText::new("—")
-                                                            .size(11.5)
+                                                            .size(fs(11.5))
                                                             .color(palette.text_muted),
                                                     ),
                                                 );
@@ -5243,7 +5337,7 @@ pub fn render_active_dialog(
                                                     [oct_w, 22.0],
                                                     egui::Label::new(
                                                         egui::RichText::new("—")
-                                                            .size(11.5)
+                                                            .size(fs(11.5))
                                                             .color(palette.text_muted),
                                                     ),
                                                 );
@@ -5264,7 +5358,7 @@ pub fn render_active_dialog(
                                     egui::RichText::new(
                                         "Clefs adapt automatically to each track's average note pitch (including Oct shift).",
                                     )
-                                    .size(10.5)
+                                    .size(fs(10.5))
                                     .color(palette.text_muted),
                                 )
                                 .wrap_mode(egui::TextWrapMode::Wrap),
@@ -5347,16 +5441,16 @@ pub fn render_active_dialog(
                 egui::Vec2::new(660.0, 440.0),
                 egui::Vec2::new(420.0, 260.0),
                 |ui, win_w, body_h| {
-                    let footer_h = 42.0_f32;
+                    let footer_h = if cfg!(target_os = "macos") { 50.0_f32 } else { 42.0_f32 };
                     let content_h = (body_h - footer_h).max(60.0);
-                    let inner_w = (win_w - 28.0).max(160.0);
+                    let inner_w = (win_w - DIALOG_PAD_2X).max(160.0);
 
                     ui.allocate_ui_with_layout(
                         egui::Vec2::new(win_w, content_h),
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
                             egui::Frame::new()
-                                .inner_margin(egui::Margin::symmetric(14, 10))
+                                .inner_margin(egui::Margin::symmetric((DIALOG_PAD_2X * 0.5) as i8, 10))
                                 .show(ui, |ui| {
                                     ui.set_width(inner_w);
                                     ui.spacing_mut().item_spacing = egui::Vec2::new(8.0, 6.0);
@@ -5381,7 +5475,7 @@ pub fn render_active_dialog(
                                             &palette,
                                             line_width,
                                             40..=140,
-                                            62.0,
+                                            px(62.0),
                                         )
                                         .changed();
                                     });
@@ -5405,7 +5499,7 @@ pub fn render_active_dialog(
                                         |ui: &egui::Ui, s: &str, _wrap_width: f32| {
                                             let job = egui::text::LayoutJob::simple(
                                                 s.to_owned(),
-                                                egui::FontId::monospace(12.0),
+                                                egui::FontId::monospace(fs(12.0)),
                                                 text_col,
                                                 f32::INFINITY,
                                             );
@@ -5492,7 +5586,7 @@ pub fn render_active_dialog(
                     let ms_norep = editor.song.time_at_cursor_ms(exact_plain, true);
                     let dur_norep = editor.song.song_duration_ms(true);
                     modern_body(ui, 14, 10, |ui| {
-                        ui.set_width(win_w - 28.0);
+                        ui.set_width(win_w - DIALOG_PAD_2X);
                         ui.label(format!(
                             "Track: {}  |  Bar: {}  |  Space: {}",
                             editor.cursor.track_idx + 1,
@@ -5508,7 +5602,7 @@ pub fn render_active_dialog(
                             }
                         ));
                         let (r, _) = ui.allocate_exact_size(
-                            egui::Vec2::new(win_w - 28.0, 1.0),
+                            egui::Vec2::new(win_w - DIALOG_PAD_2X, 1.0),
                             egui::Sense::hover(),
                         );
                         ui.painter().line_segment(
@@ -5526,7 +5620,7 @@ pub fn render_active_dialog(
                                 fmt_ms(ms_norep),
                                 fmt_ms(dur_norep)
                             ))
-                            .size(11.0)
+                            .size(fs(11.0))
                             .color(palette.text_muted),
                         );
                     });
@@ -5551,11 +5645,11 @@ pub fn render_active_dialog(
                 640.0,
                 |ui, win_w| {
                     modern_body(ui, 14, 10, |ui| {
-                        let inner_w = win_w - 28.0;
+                        let inner_w = win_w - DIALOG_PAD_2X;
                         ui.set_width(inner_w);
                         egui::ScrollArea::vertical()
                             .id_salt("help_shortcuts_scroll")
-                            .max_height(430.0)
+                            .max_height(px(430.0))
                             .show(ui, |ui| {
                                 ui.set_width(inner_w);
                                 #[cfg(target_os = "macos")]
@@ -5612,7 +5706,7 @@ pub fn render_active_dialog(
                                             ("/ / \\", "Slide Up / Slide Down"),
                                             ("~ / < / {", "Vibrato / Harmonic / Tremolo"),
                                             ("s / t / w", "Slap / Tap / Whammy Bar Bend"),
-                                            ("F / ⇧F", "Open Track Effects, then press T I V P B R M C L E N K to jump to a setting"),
+                                            ("F / ⇧F", "Open Track Effects, then press T I V P B R M C L E Y N K to jump to a setting"),
                                             ("⌃T / ⌃I / ⌃H / ⌃Q", "Open Tempo / Instrument / Volume / Controller Change"),
                                             ("⌃D / ⌃U", "Toggle Stroke Down / Stroke Up at cursor"),
                                             ("⌘⌫", "Clear Track Effects at cursor or across selection"),
@@ -5777,7 +5871,7 @@ pub fn render_active_dialog(
                 380.0,
                 |ui, win_w| {
                     modern_body(ui, 14, 12, |ui| {
-                        ui.set_width(win_w - 28.0);
+                        ui.set_width(win_w - DIALOG_PAD_2X);
                         ui.add(
                             egui::Label::new(format!(
                                 "Save all {count} open tabs? Any untitled tabs will prompt for a file location."
@@ -5815,7 +5909,7 @@ pub fn render_active_dialog(
                 390.0,
                 |ui, win_w| {
                     modern_body(ui, 14, 12, |ui| {
-                        ui.set_width(win_w - 28.0);
+                        ui.set_width(win_w - DIALOG_PAD_2X);
                         ui.add(
                             egui::Label::new(format!(
                                 "Save changes to \"{doc_name}\" before closing this tab?"
@@ -5861,7 +5955,7 @@ pub fn render_active_dialog(
                 410.0,
                 |ui, win_w| {
                     modern_body(ui, 14, 12, |ui| {
-                        ui.set_width(win_w - 28.0);
+                        ui.set_width(win_w - DIALOG_PAD_2X);
                         let msg = if *dirty_count > 1 {
                             format!(
                                 "{dirty_count} open tabs have unsaved changes. Save \"{doc_name}\" first?"
@@ -5925,11 +6019,11 @@ pub fn render_active_dialog(
                 460.0,
                 |ui, win_w| {
                     modern_body(ui, 14, 12, |ui| {
-                        ui.set_width(win_w - 28.0);
+                        ui.set_width(win_w - DIALOG_PAD_2X);
                         ui.horizontal_top(|ui| {
                             ui.label(
                                 egui::RichText::new(icon::WARNING)
-                                    .size(22.0)
+                                    .size(fs(22.0))
                                     .color(egui::Color32::from_rgb(245, 158, 11)),
                             );
                             ui.add_space(6.0);
@@ -5945,7 +6039,7 @@ pub fn render_active_dialog(
                                     egui::RichText::new(
                                         "Start rSynth to stream via Direct Link, or switch Rabit back to the default MIDI output device.",
                                     )
-                                    .size(11.0)
+                                    .size(fs(11.0))
                                     .color(palette.text_muted),
                                 );
                             });
@@ -6002,11 +6096,11 @@ pub fn render_active_dialog(
                 460.0,
                 |ui, win_w| {
                     modern_body(ui, 14, 12, |ui| {
-                        ui.set_width(win_w - 28.0);
+                        ui.set_width(win_w - DIALOG_PAD_2X);
                         ui.horizontal_top(|ui| {
                             ui.label(
                                 egui::RichText::new(icon::WARNING)
-                                    .size(22.0)
+                                    .size(fs(22.0))
                                     .color(egui::Color32::from_rgb(245, 158, 11)),
                             );
                             ui.add_space(6.0);
@@ -6022,7 +6116,7 @@ pub fn render_active_dialog(
                                     egui::RichText::new(format!(
                                         "Reconnect the device, or switch Downstroke back to {BUILTIN_SYNTH_PORT_NAME}."
                                     ))
-                                    .size(11.0)
+                                    .size(fs(11.0))
                                     .color(palette.text_muted),
                                 );
                             });
@@ -6073,7 +6167,7 @@ pub fn render_active_dialog(
                 460.0,
                 |ui, win_w| {
                     modern_body(ui, 14, 12, |ui| {
-                        ui.set_width(win_w - 28.0);
+                        ui.set_width(win_w - DIALOG_PAD_2X);
                         ui.add(
                             egui::Label::new(
                                 "You're attempting to paste to a track that has different strings or tuning — What would you like to do?",
@@ -6129,7 +6223,7 @@ pub fn render_active_dialog(
                 480.0,
                 |ui, win_w| {
                     modern_body(ui, 14, 12, |ui| {
-                        ui.set_width(win_w - 28.0);
+                        ui.set_width(win_w - DIALOG_PAD_2X);
                         ui.horizontal_top(|ui| {
                             let has_warn = *discarded_count > 0 || *out_of_bounds_count > 0;
                             ui.label(
@@ -6138,7 +6232,7 @@ pub fn render_active_dialog(
                                 } else {
                                     icon::INFO
                                 })
-                                .size(22.0)
+                                .size(fs(22.0))
                                 .color(if has_warn {
                                     egui::Color32::from_rgb(245, 158, 11)
                                 } else {
@@ -6166,7 +6260,7 @@ pub fn render_active_dialog(
                                     ui.add_space(4.0);
                                     egui::ScrollArea::vertical()
                                         .id_salt("conv_warn_details")
-                                        .max_height(180.0)
+                                        .max_height(px(180.0))
                                         .show(ui, |ui| {
                                             for line in details {
                                                 ui.add(
@@ -6229,7 +6323,7 @@ pub fn render_active_dialog(
                 740.0,
                 |ui, win_w| {
                     modern_body(ui, 14, 10, |ui| {
-                        let inner_w = win_w - 28.0;
+                        let inner_w = win_w - DIALOG_PAD_2X;
                         ui.set_width(inner_w);
                         ui.label(
                             egui::RichText::new(
@@ -6262,7 +6356,7 @@ pub fn render_active_dialog(
 
                     egui::ScrollArea::vertical()
                         .id_salt("import_midi_rows_scroll")
-                        .max_height(320.0)
+                        .max_height(px(320.0))
                         .show(ui, |ui| {
                             let row_count = state.rows.len();
                             for row_idx in 0..row_count {
@@ -6476,7 +6570,7 @@ pub fn render_active_dialog(
                                                             "import_midi_dest",
                                                             row_idx,
                                                         ))
-                                                        .width(210.0)
+                                                        .width(px(210.0))
                                                         .selected_text(selected_text)
                                                         .show_ui(ui, |ui| {
                                                             if ui
@@ -6668,7 +6762,7 @@ pub fn render_active_dialog(
                             egui::RichText::new(format!(
                                 "Tracks after import: {total_after} / {MAX_RABIT_TRACKS}  |  Selected streams: {active_count}"
                             ))
-                            .size(11.0)
+                            .size(fs(11.0))
                             .color(palette.text_muted),
                         );
                     });
@@ -6868,11 +6962,11 @@ pub fn render_active_dialog(
                 460.0,
                 |ui, win_w| {
                     modern_body(ui, 14, 12, |ui| {
-                        ui.set_width(win_w - 28.0);
+                        ui.set_width(win_w - DIALOG_PAD_2X);
                         ui.horizontal_top(|ui| {
                             ui.label(
                                 egui::RichText::new(icon::INFO)
-                                    .size(22.0)
+                                    .size(fs(22.0))
                                     .color(egui::Color32::from_rgb(56, 189, 248)),
                             );
                             ui.add_space(6.0);
@@ -6884,7 +6978,7 @@ pub fn render_active_dialog(
                                 ui.add_space(4.0);
                                 ui.add(
                                     egui::Label::new(
-                                        "This song goes beyond original TabIt's capabilities. It still saves as a compatible .tbt file that opens in TabIt, but extra metadata, sections, colors, titles, and CC7/CC11 effects only display or play in Rabit and other Extended Format clients.",
+                                        if cfg!(target_os = "macos") { "This song goes beyond original TabIt's capabilities. It still saves as a compatible .tbt file that opens in TabIt, but extra metadata, sections, colors, titles, and CC7/CC11 effects only display or play in Downstroke, Rabit and other Extended Format clients. Delay plays in Downstroke only." } else { "This song goes beyond original TabIt's capabilities. It still saves as a compatible .tbt file that opens in TabIt, but extra metadata, sections, colors, titles, and CC7/CC11 effects only display or play in Rabit and other Extended Format clients." },
                                     )
                                     .wrap_mode(egui::TextWrapMode::Wrap),
                                 );
@@ -6893,7 +6987,7 @@ pub fn render_active_dialog(
                                     egui::RichText::new(
                                         "Removing all extended data automatically reverts the file to a classic .tbt.",
                                     )
-                                    .size(11.0)
+                                    .size(fs(11.0))
                                     .color(palette.text_muted),
                                 );
                             });
@@ -6933,11 +7027,11 @@ pub fn render_active_dialog(
                 480.0,
                 |ui, win_w| {
                     modern_body(ui, 14, 12, |ui| {
-                        ui.set_width(win_w - 28.0);
+                        ui.set_width(win_w - DIALOG_PAD_2X);
                         ui.horizontal_top(|ui| {
                             ui.label(
                                 egui::RichText::new(icon::WARNING)
-                                    .size(22.0)
+                                    .size(fs(22.0))
                                     .color(egui::Color32::from_rgb(245, 158, 11)),
                             );
                             ui.add_space(6.0);
@@ -6953,7 +7047,7 @@ pub fn render_active_dialog(
                                     for line in warning_lines.iter().take(6) {
                                         ui.label(
                                             egui::RichText::new(format!("• {line}"))
-                                                .size(11.0)
+                                                .size(fs(11.0))
                                                 .color(palette.text_muted),
                                         );
                                     }
@@ -7041,7 +7135,7 @@ pub fn render_active_dialog(
                 egui::Vec2::new(720.0, 520.0),
                 egui::Vec2::new(580.0, 400.0),
                 |ui, win_w, body_h| {
-                    let footer_h = 42.0_f32;
+                    let footer_h = if cfg!(target_os = "macos") { 50.0_f32 } else { 42.0_f32 };
                     let content_h = (body_h - footer_h).max(160.0);
                     let inner_w = (win_w - 24.0).max(400.0);
 
@@ -7075,13 +7169,13 @@ pub fn render_active_dialog(
                                                     state.warnings.len(),
                                                     state.warnings[0]
                                                 ))
-                                                .size(11.0)
+                                                .size(fs(11.0))
                                                 .color(palette.text),
                                             );
                                         });
                                 }
 
-                                let list_w = 228.0_f32;
+                                let list_w = px(228.0_f32);
                                 let gap = 12.0_f32;
                                 let detail_w = (inner_w - list_w - gap - 2.0).max(240.0);
                                 let pane_h = (ui.available_height() - 2.0).max(100.0);
@@ -7180,7 +7274,7 @@ pub fn render_active_dialog(
                                                                     egui::RichText::new(
                                                                         "No matching skills.",
                                                                     )
-                                                                    .size(11.5)
+                                                                    .size(fs(11.5))
                                                                     .color(palette.text_muted),
                                                                 );
                                                             }
@@ -7194,7 +7288,7 @@ pub fn render_active_dialog(
                                                                     egui::RichText::new(
                                                                         cat.to_ascii_uppercase(),
                                                                     )
-                                                                    .size(9.5)
+                                                                    .size(fs(9.5))
                                                                     .strong()
                                                                     .color(palette.text_muted),
                                                                 );
@@ -7326,7 +7420,7 @@ pub fn render_active_dialog(
                                                 ui.add(
                                                     egui::Label::new(
                                                         egui::RichText::new(&spec.description)
-                                                            .size(11.5)
+                                                            .size(fs(11.5))
                                                             .color(palette.text),
                                                     )
                                                     .wrap_mode(egui::TextWrapMode::Wrap),
@@ -7366,7 +7460,7 @@ pub fn render_active_dialog(
                                                     egui::RichText::new(
                                                         "Select notes on the canvas to enable Selection scope.",
                                                     )
-                                                    .size(10.5)
+                                                    .size(fs(10.5))
                                                     .color(palette.text_muted),
                                                 );
                                             }
@@ -7400,7 +7494,7 @@ pub fn render_active_dialog(
                                                                             ui,
                                                                             &palette,
                                                                             val,
-                                                                            96.0,
+                                                                            px(96.0),
                                                                             default,
                                                                         )
                                                                         .changed()
@@ -7414,7 +7508,7 @@ pub fn render_active_dialog(
                                                                                     egui::RichText::new(
                                                                                         format!("MIDI {midi_n}"),
                                                                                     )
-                                                                                    .size(10.5)
+                                                                                    .size(fs(10.5))
                                                                                     .color(palette.text_muted),
                                                                                 );
                                                                             }
@@ -7423,7 +7517,7 @@ pub fn render_active_dialog(
                                                                                     egui::RichText::new(
                                                                                         "Invalid note",
                                                                                     )
-                                                                                    .size(10.5)
+                                                                                    .size(fs(10.5))
                                                                                     .color(egui::Color32::from_rgb(220, 60, 60)),
                                                                                 );
                                                                             }
@@ -7451,7 +7545,7 @@ pub fn render_active_dialog(
                                                                         &palette,
                                                                         &mut num,
                                                                         *min..=*max,
-                                                                        96.0,
+                                                                        px(96.0),
                                                                     )
                                                                     .changed()
                                                                     {
@@ -7494,7 +7588,7 @@ pub fn render_active_dialog(
                                                                         .or_insert_with(|| {
                                                                             default.clone()
                                                                         });
-                                                                    let combo_w = 190.0_f32;
+                                                                    let combo_w = px(190.0_f32);
                                                                     let selected_disp = entry
                                                                         .replace('_', " ");
                                                                     modern_combo(
@@ -7543,7 +7637,7 @@ pub fn render_active_dialog(
                                                         "{} {err}",
                                                         icon::WARNING
                                                     ))
-                                                    .size(11.5)
+                                                    .size(fs(11.5))
                                                     .color(egui::Color32::from_rgb(220, 60, 60)),
                                                 );
                                             }
@@ -7551,7 +7645,7 @@ pub fn render_active_dialog(
                                                 ui.add_space(6.0);
                                                 ui.label(
                                                     egui::RichText::new(info)
-                                                        .size(11.0)
+                                                        .size(fs(11.0))
                                                         .color(palette.text_muted),
                                                 );
                                             }
@@ -7570,7 +7664,7 @@ pub fn render_active_dialog(
                                                         for line in &state.preview_lines {
                                                             ui.label(
                                                                 egui::RichText::new(line)
-                                                                    .size(11.0)
+                                                                    .size(fs(11.0))
                                                                     .color(palette.text),
                                                             );
                                                         }
@@ -7787,7 +7881,7 @@ pub fn render_active_dialog(
                 390.0,
                 |ui, win_w| {
                     modern_body(ui, 14, 12, |ui| {
-                        ui.set_width(win_w - 28.0);
+                        ui.set_width(win_w - DIALOG_PAD_2X);
                         let msg = if count > 0 {
                             format!(
                                 "Remove {count} trailing unused bar(s) from the end of the song (after the cursor position)?"
@@ -7831,11 +7925,11 @@ pub fn render_active_dialog(
                 430.0,
                 |ui, win_w| {
                     modern_body(ui, 14, 12, |ui| {
-                        ui.set_width(win_w - 28.0);
+                        ui.set_width(win_w - DIALOG_PAD_2X);
                         ui.horizontal_top(|ui| {
                             ui.label(
                                 egui::RichText::new(icon::MUSIC_NOTES)
-                                    .size(22.0)
+                                    .size(fs(22.0))
                                     .color(palette.accent),
                             );
                             ui.add_space(6.0);
@@ -7851,7 +7945,7 @@ pub fn render_active_dialog(
                                     egui::RichText::new(
                                         "New Song opens it in a new tab using your MIDI Import settings. Current Song opens the track mapper window.",
                                     )
-                                    .size(11.0)
+                                    .size(fs(11.0))
                                     .color(palette.text_muted),
                                 );
                             });
@@ -7951,8 +8045,8 @@ fn render_track_properties_tabs(
         tab,
     );
 
-    let body_w = (win_w - 28.0).max(260.0);
-    let ctrl_col_w = (body_w - 118.0).max(180.0);
+    let body_w = (win_w - DIALOG_PAD_2X).max(260.0);
+    let ctrl_col_w = (body_w - px(118.0)).max(180.0);
 
     modern_body(ui, 14, 10, |ui| match tab {
         TrackPropTab::Main => {
@@ -8019,7 +8113,7 @@ fn render_track_properties_tabs(
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 form_label(ui, palette, "Highest number that may be entered:");
-                if modern_number_box(ui, palette, &mut draft.highest_note, 1..=99, 64.0).changed() {
+                if modern_number_box(ui, palette, &mut draft.highest_note, 1..=99, px(64.0)).changed() {
                     if let Some(err) = tuning_error.as_deref_mut() {
                         *err = None;
                     }
@@ -8037,7 +8131,7 @@ fn render_track_properties_tabs(
             egui::Grid::new((id_prefix, "ext_main_grid"))
                 .num_columns(2)
                 .spacing([14.0, 10.0])
-                .min_col_width(104.0)
+                .min_col_width(px(104.0))
                 .show(ui, |ui| {
                     form_label(ui, palette, "Custom Title");
                     let mut title_buf = draft.ext_title.clone().unwrap_or_default();
@@ -8089,7 +8183,7 @@ fn render_track_properties_tabs(
                                 Some(format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]));
                         }
                         let mut hex_buf = draft.ext_color.clone().unwrap_or_default();
-                        if modern_text_input(ui, palette, &mut hex_buf, 96.0, "#RRGGBB").changed() {
+                        if modern_text_input(ui, palette, &mut hex_buf, px(96.0), "#RRGGBB").changed() {
                             draft.ext_color = if hex_buf.trim().is_empty() {
                                 None
                             } else {
@@ -8107,12 +8201,12 @@ fn render_track_properties_tabs(
                     form_label(ui, palette, "Capo");
                     ui.horizontal(|ui| {
                         let mut capo_val = draft.capo.unwrap_or(0);
-                        if modern_number_box(ui, palette, &mut capo_val, 0..=24, 68.0).changed() {
+                        if modern_number_box(ui, palette, &mut capo_val, 0..=24, px(68.0)).changed() {
                             draft.capo = if capo_val == 0 { None } else { Some(capo_val) };
                         }
                         ui.label(
                             egui::RichText::new("Visual only; does not shift playback")
-                                .size(11.0)
+                                .size(fs(11.0))
                                 .color(palette.text_muted),
                         );
                     });
@@ -8141,7 +8235,7 @@ fn render_track_properties_tabs(
                     .show(&mut cols[1], |ui| {
                         egui::ScrollArea::vertical()
                             .id_salt((id_prefix, "tuning_presets_scroll"))
-                            .max_height(152.0)
+                            .max_height(px(152.0))
                             .show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
                                 for p in builtin_presets {
@@ -8226,7 +8320,7 @@ fn render_track_properties_tabs(
                     cols[1].add_space(4.0);
                     cols[1].horizontal(|ui| {
                         form_label(ui, palette, "Name:");
-                        modern_text_input(ui, palette, save_as_name, 118.0, "Preset name");
+                        modern_text_input(ui, palette, save_as_name, px(118.0), "Preset name");
                         if modern_primary_button(ui, palette, "Save").clicked() {
                             let trimmed = save_as_name.trim();
                             let name = if trimmed.is_empty() {
@@ -8250,7 +8344,7 @@ fn render_track_properties_tabs(
                 let right_body_h = (cols[1].min_rect().bottom() - left_body_top).max(0.0);
                 let n = (draft.string_count as usize).clamp(1, 8);
                 let btn_w = 26.0_f32;
-                let mid_w = 78.0_f32;
+                let mid_w = px(78.0_f32);
                 let row_h = 24.0_f32;
                 let h_gap = 4.0_f32;
                 let v_gap = 4.0_f32;
@@ -8337,11 +8431,11 @@ fn render_track_properties_tabs(
                 let mut abs_val = draft.transpose_half_steps.unsigned_abs().min(24);
                 let mut up = draft.transpose_half_steps > 0;
                 let changed_val =
-                    modern_number_box(ui, palette, &mut abs_val, 0..=24, 58.0).changed();
+                    modern_number_box(ui, palette, &mut abs_val, 0..=24, px(58.0)).changed();
                 form_label(ui, palette, "half-steps");
                 let dir_lbl = if up { "up" } else { "down" };
                 let mut changed_dir = false;
-                modern_combo(ui, palette, (id_prefix, "transpose_dir"), 74.0, dir_lbl, |ui| {
+                modern_combo(ui, palette, (id_prefix, "transpose_dir"), px(74.0), dir_lbl, |ui| {
                     changed_dir |= ui.selectable_value(&mut up, false, "down").changed();
                     changed_dir |= ui.selectable_value(&mut up, true, "up").changed();
                 });
@@ -8422,12 +8516,12 @@ fn render_track_properties_tabs(
                 auto_ch.saturating_sub(1)
             };
             let is_ch10 = effective_ch == 9;
-            let slider_w = (ctrl_col_w - 78.0).max(120.0);
+            let slider_w = (ctrl_col_w - px(78.0)).max(120.0);
 
             egui::Grid::new((id_prefix, "pb"))
                 .num_columns(2)
                 .spacing([14.0, 12.0])
-                .min_col_width(104.0)
+                .min_col_width(px(104.0))
                 .show(ui, |ui| {
                     form_label(ui, palette, "Instrument");
                     let clean_emoji = if is_ch10 {
@@ -8477,11 +8571,11 @@ fn render_track_properties_tabs(
 
                     form_label(ui, palette, "Bank");
                     ui.horizontal(|ui| {
-                        modern_number_box(ui, palette, &mut draft.midi_bank, 0..=127, 68.0);
+                        modern_number_box(ui, palette, &mut draft.midi_bank, 0..=127, px(68.0));
                         if draft.midi_bank == 0 {
                             ui.label(
                                 egui::RichText::new("Default")
-                                    .size(11.5)
+                                    .size(fs(11.5))
                                     .color(palette.text_muted),
                             );
                         }
@@ -8498,7 +8592,7 @@ fn render_track_properties_tabs(
                     form_label(ui, palette, "Volume");
                     ui.horizontal(|ui| {
                         modern_slider_u8(ui, palette, &mut draft.volume, 0, 127, slider_w);
-                        modern_number_box(ui, palette, &mut draft.volume, 0..=127, 64.0);
+                        modern_number_box(ui, palette, &mut draft.volume, 0..=127, px(64.0));
                     });
                     ui.end_row();
 
@@ -8523,7 +8617,7 @@ fn render_track_properties_tabs(
                                 }
                             },
                         );
-                        let ctrl_slider_w = (ctrl_col_w - 122.0).max(110.0);
+                        let ctrl_slider_w = (ctrl_col_w - px(122.0)).max(110.0);
                         ui.horizontal(|ui| match selected_controller {
                             ControllerChoice::PitchBend => {
                                 modern_slider_i16(
@@ -8539,11 +8633,11 @@ fn render_track_properties_tabs(
                                     palette,
                                     &mut draft.pitch_bend,
                                     -2400..=2400,
-                                    64.0,
+                                    px(64.0),
                                 );
                                 ui.label(
                                     egui::RichText::new("cents")
-                                        .size(11.5)
+                                        .size(fs(11.5))
                                         .color(palette.text_muted),
                                 );
                             }
@@ -8561,7 +8655,7 @@ fn render_track_properties_tabs(
                                     palette,
                                     &mut draft.modulation,
                                     0..=127,
-                                    64.0,
+                                    px(64.0),
                                 );
                             }
                             ControllerChoice::Pan => {
@@ -8573,10 +8667,10 @@ fn render_track_properties_tabs(
                                     127,
                                     ctrl_slider_w,
                                 );
-                                modern_number_box(ui, palette, &mut draft.pan, 0..=127, 64.0);
+                                modern_number_box(ui, palette, &mut draft.pan, 0..=127, px(64.0));
                                 ui.label(
                                     egui::RichText::new("64 C")
-                                        .size(11.5)
+                                        .size(fs(11.5))
                                         .color(palette.text_muted),
                                 );
                             }
@@ -8589,7 +8683,7 @@ fn render_track_properties_tabs(
                                     127,
                                     ctrl_slider_w,
                                 );
-                                modern_number_box(ui, palette, &mut draft.reverb, 0..=127, 64.0);
+                                modern_number_box(ui, palette, &mut draft.reverb, 0..=127, px(64.0));
                             }
                             ControllerChoice::Chorus => {
                                 modern_slider_u8(
@@ -8600,7 +8694,7 @@ fn render_track_properties_tabs(
                                     127,
                                     ctrl_slider_w,
                                 );
-                                modern_number_box(ui, palette, &mut draft.chorus, 0..=127, 64.0);
+                                modern_number_box(ui, palette, &mut draft.chorus, 0..=127, px(64.0));
                             }
                         });
                     });
@@ -8640,11 +8734,11 @@ fn render_track_properties_tabs(
                 true,
             );
             ui.add_space(4.0);
-            let ext_slider_w = (ctrl_col_w - 132.0).max(110.0);
+            let ext_slider_w = (ctrl_col_w - px(132.0)).max(110.0);
             egui::Grid::new((id_prefix, "ext_pb_grid"))
                 .num_columns(2)
                 .spacing([14.0, 10.0])
-                .min_col_width(104.0)
+                .min_col_width(px(104.0))
                 .show(ui, |ui| {
                     form_label(ui, palette, "Track Volume CC7");
                     ui.horizontal(|ui| {
@@ -8652,14 +8746,14 @@ fn render_track_properties_tabs(
                         let s_chg = modern_slider_u8(ui, palette, &mut cc7, 0, 127, ext_slider_w)
                             .changed();
                         let d_chg =
-                            modern_number_box(ui, palette, &mut cc7, 0..=127, 64.0).changed();
+                            modern_number_box(ui, palette, &mut cc7, 0..=127, px(64.0)).changed();
                         if s_chg || d_chg {
                             draft.initial_cc7 = if cc7 == 127 { None } else { Some(cc7) };
                         }
                         if cc7 == 127 {
                             ui.label(
                                 egui::RichText::new("Default")
-                                    .size(11.5)
+                                    .size(fs(11.5))
                                     .color(palette.text_muted),
                             );
                         }
@@ -8672,14 +8766,14 @@ fn render_track_properties_tabs(
                         let s_chg = modern_slider_u8(ui, palette, &mut cc11, 0, 127, ext_slider_w)
                             .changed();
                         let d_chg =
-                            modern_number_box(ui, palette, &mut cc11, 0..=127, 64.0).changed();
+                            modern_number_box(ui, palette, &mut cc11, 0..=127, px(64.0)).changed();
                         if s_chg || d_chg {
                             draft.initial_cc11 = if cc11 == 127 { None } else { Some(cc11) };
                         }
                         if cc11 == 127 {
                             ui.label(
                                 egui::RichText::new("Default")
-                                    .size(11.5)
+                                    .size(fs(11.5))
                                     .color(palette.text_muted),
                             );
                         }
@@ -8702,7 +8796,7 @@ fn shortcut_section(
         .num_columns(2)
         .striped(true)
         .spacing([18.0, 6.0])
-        .min_col_width(170.0)
+        .min_col_width(px(170.0))
         .show(ui, |ui| {
             for &(keys, desc) in rows {
                 #[cfg(not(target_os = "macos"))]

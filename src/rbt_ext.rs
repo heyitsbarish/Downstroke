@@ -77,6 +77,7 @@ pub struct TrackExtPayload {
     pub cc7_sp: BTreeMap<usize, u8>,
     pub cc11: BTreeMap<usize, u8>,
     pub cc11_sp: BTreeMap<usize, u8>,
+    pub delay_sp: BTreeMap<usize, crate::delay::DelayFx>,
     pub titles: BTreeMap<usize, String>,
     pub colors: BTreeMap<usize, String>,
     pub unknown: Map<String, Value>,
@@ -377,6 +378,7 @@ pub fn extract(raw_comment: &str) -> ExtractedExtData {
             "cc7_sp",
             "cc11",
             "cc11_sp",
+            "ds_delay",
             "titles",
             "colors",
         ];
@@ -430,6 +432,11 @@ pub fn extract(raw_comment: &str) -> ExtractedExtData {
             tp.cc7_sp = parse_cc_events(to.get("cc7_sp"));
             tp.cc11 = parse_cc_events(to.get("cc11"));
             tp.cc11_sp = parse_cc_events(to.get("cc11_sp"));
+            tp.delay_sp = to
+                .get("ds_delay")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(crate::delay::DelayFx::from_json).collect())
+                .unwrap_or_default();
             tp.titles = parse_string_events(to.get("titles"), false);
             tp.colors = parse_string_events(to.get("colors"), true);
             result.tracks.insert(idx, tp);
@@ -487,6 +494,11 @@ pub fn apply_to_song(song: &mut Song, ext: ExtractedExtData) {
             for (sp, v) in tp.cc11_sp {
                 tr.ext_cc11.insert(sp.min(tr_max_sp), v.min(127));
             }
+            tr.ext_delay = tp
+                .delay_sp
+                .into_iter()
+                .map(|(sp, d)| (sp.min(tr_max_sp), d))
+                .collect();
             tr.ext_titles = tp
                 .titles
                 .into_iter()
@@ -571,6 +583,10 @@ fn build_track_json(tr: &Track) -> Option<Value> {
         if !sub_arr.is_empty() {
             obj.insert("cc11_sp".to_string(), Value::Array(sub_arr));
         }
+    }
+    if !tr.ext_delay.is_empty() {
+        let arr = tr.ext_delay.iter().map(|(&sp, d)| d.to_json(sp)).collect();
+        obj.insert("ds_delay".to_string(), Value::Array(arr));
     }
     if !tr.ext_titles.is_empty() {
         let arr: Vec<Value> = tr

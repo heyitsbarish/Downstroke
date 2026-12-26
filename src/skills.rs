@@ -1137,6 +1137,7 @@ pub fn run_skill_on_song(
             new_tr.track_effects.clear();
             new_tr.ext_cc7.clear();
             new_tr.ext_cc11.clear();
+            new_tr.ext_delay.clear();
             new_tr.ext_titles.clear();
             new_tr.ext_colors.clear();
             new_tr.ext_title = Some(format!(

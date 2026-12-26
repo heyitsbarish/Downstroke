@@ -2011,6 +2011,7 @@ pub fn render_tab_canvas(
                                 let ext_fx_choices: &[(&str, &[u16])] = &[
                                     ("Track Volume (CC7)", &[track_fx::EXT_CC7]),
                                     ("Expression (CC11)", &[track_fx::EXT_CC11]),
+                                    ("Delay", &[track_fx::EXT_DELAY]),
                                     ("Track Title Changes", &[track_fx::EXT_TITLE]),
                                     ("Track Color Changes", &[track_fx::EXT_COLOR]),
                                 ];
@@ -2025,6 +2026,7 @@ pub fn render_tab_canvas(
                                         &[
                                             track_fx::EXT_CC7,
                                             track_fx::EXT_CC11,
+                                            track_fx::EXT_DELAY,
                                             track_fx::EXT_TITLE,
                                             track_fx::EXT_COLOR,
                                         ],

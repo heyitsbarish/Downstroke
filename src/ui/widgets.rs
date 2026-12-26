@@ -4,6 +4,23 @@ use egui::{
     Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetText,
 };
 
+/// Rabit draws its dialogs with 10.5–12 pt text. macOS controls use 13 pt, so on the Mac
+/// dialog text and the widths that hold it are scaled up from Rabit's numbers.
+const UI_SCALE: f32 = if cfg!(target_os = "macos") { 13.0 / 12.0 } else { 1.0 };
+
+/// Dialog font size (Rabit's 12 pt body text becomes 13 pt on macOS).
+pub fn fs(size: f32) -> f32 {
+    if cfg!(target_os = "macos") { (size * UI_SCALE * 2.0).round() / 2.0 } else { size }
+}
+
+/// Dialog width or control size, scaled to match `fs`.
+pub fn px(size: f32) -> f32 {
+    if cfg!(target_os = "macos") { (size * 1.12).round() } else { size }
+}
+
+/// Left plus right padding of a dialog body or footer.
+pub const DIALOG_PAD_2X: f32 = if cfg!(target_os = "macos") { 40.0 } else { 28.0 };
+
 /// Derived UI palette computed from Rabit's active `ThemeColors`.
 /// Ensures all modernized dialogs and controls inherit colors from any dark,
 /// light, or custom user theme with readable contrast.
@@ -119,6 +136,7 @@ impl ThemePalette {
 
 /// Shared custom title bar for modern borderless dialog windows.
 /// Returns `(drag_response, close_pressed, close_clicked)`.
+#[cfg(not(target_os = "macos"))]
 fn render_modern_title_bar(
     ui: &mut Ui,
     palette: &ThemePalette,
@@ -251,6 +269,13 @@ pub fn modern_window(
     default_width: f32,
     add_contents: impl FnOnce(&mut Ui, f32),
 ) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use super::mac_dialog::{window, Sizing};
+        return window(ctx, palette, id, title, Sizing::Fit(px(default_width)), |ui, w, _h| add_contents(ui, w));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
     let mut closed = false;
     let pos_id = id.with("win_pos");
     let size_id = id.with("win_last_size");
@@ -336,6 +361,7 @@ pub fn modern_window(
     }
 
     closed
+    }
 }
 
 /// Resizable variant of `modern_window` used for views like Export ASCII Tablature.
@@ -349,6 +375,17 @@ pub fn modern_window_resizable(
     min_size: Vec2,
     add_contents: impl FnOnce(&mut Ui, f32, f32),
 ) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use super::mac_dialog::{window, Sizing};
+        let sizing = Sizing::Resizable {
+            default: default_size * UI_SCALE,
+            min: min_size * UI_SCALE,
+        };
+        return window(ctx, palette, id, title, sizing, add_contents);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
     let mut closed = false;
     let pos_id = id.with("win_pos");
     let screen = ctx.screen_rect();
@@ -436,14 +473,20 @@ pub fn modern_window_resizable(
     }
 
     closed
+    }
 }
 
 /// Padding wrapper for a dialog body section (below title bar/tabs and above footer).
 pub fn modern_body(ui: &mut Ui, pad_x: i8, pad_y: i8, add_contents: impl FnOnce(&mut Ui)) {
+    let (pad_x, pad_y, gap_y) = if cfg!(target_os = "macos") {
+        (pad_x.max((DIALOG_PAD_2X * 0.5) as i8), pad_y + 6, 8.0)
+    } else {
+        (pad_x, pad_y, 6.0)
+    };
     Frame::new()
         .inner_margin(Margin::symmetric(pad_x, pad_y))
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, gap_y);
             add_contents(ui);
         });
 }
@@ -459,7 +502,7 @@ pub fn modern_tabs<T: Copy + PartialEq>(
     current: &mut T,
 ) -> bool {
     let mut changed = false;
-    let strip_h = 28.0_f32;
+    let strip_h = if cfg!(target_os = "macos") { 34.0_f32 } else { 28.0_f32 };
     let tab_top_pad = 4.0_f32;
     let (strip_rect, _) = ui.allocate_exact_size(Vec2::new(width, strip_h), Sense::hover());
 
@@ -487,7 +530,7 @@ pub fn modern_tabs<T: Copy + PartialEq>(
         let is_active = *current == value;
         let galley = ui.painter().layout_no_wrap(
             label.to_string(),
-            FontId::proportional(12.0),
+            FontId::proportional(fs(12.0)),
             if is_active {
                 palette.text
             } else {
@@ -546,7 +589,7 @@ pub fn modern_tabs<T: Copy + PartialEq>(
             tab_rect.center() + Vec2::new(0.0, 0.5),
             Align2::CENTER_CENTER,
             label,
-            FontId::proportional(12.0),
+            FontId::proportional(fs(12.0)),
             fg,
         );
 
@@ -574,11 +617,11 @@ pub fn modern_footer(
         se: 5,
     };
     let row_h = 26.0_f32;
-    let content_w = (width - 28.0).max(80.0);
+    let content_w = (width - DIALOG_PAD_2X).max(80.0);
     let frame_resp = Frame::new()
         .fill(palette.footer_bg)
         .corner_radius(bot_round)
-        .inner_margin(Margin::symmetric(14, 8))
+        .inner_margin(Margin::symmetric((DIALOG_PAD_2X * 0.5) as i8, if cfg!(target_os = "macos") { 12 } else { 8 }))
         .show(ui, |ui| {
             ui.set_width(content_w);
             ui.allocate_ui_with_layout(
@@ -619,14 +662,14 @@ pub fn modern_section_header(
     }
     ui.label(
         egui::RichText::new(title)
-            .size(12.0)
+            .size(fs(12.0))
             .strong()
             .color(palette.text),
     );
     if let Some(sub) = subtitle {
         ui.label(
             egui::RichText::new(sub)
-                .size(11.0)
+                .size(fs(11.0))
                 .color(palette.text_muted),
         );
     }
@@ -634,10 +677,10 @@ pub fn modern_section_header(
 
 /// Accent-filled primary action button (OK, Save, Create).
 pub fn modern_primary_button(ui: &mut Ui, palette: &ThemePalette, label: &str) -> Response {
-    let min_size = Vec2::new(68.0, 26.0);
+    let min_size = Vec2::new(px(68.0), 26.0);
     let text_galley = ui.painter().layout_no_wrap(
         label.to_string(),
-        FontId::proportional(12.0),
+        FontId::proportional(fs(12.0)),
         palette.accent_fg,
     );
     let desired = Vec2::new(
@@ -666,7 +709,7 @@ pub fn modern_primary_button(ui: &mut Ui, palette: &ThemePalette, label: &str) -
         rect.center(),
         Align2::CENTER_CENTER,
         label,
-        FontId::proportional(12.0),
+        FontId::proportional(fs(12.0)),
         palette.accent_fg,
     );
     resp
@@ -674,10 +717,10 @@ pub fn modern_primary_button(ui: &mut Ui, palette: &ThemePalette, label: &str) -
 
 /// Outlined surface secondary button (Cancel, Apply, Reset, etc.).
 pub fn modern_secondary_button(ui: &mut Ui, palette: &ThemePalette, label: &str) -> Response {
-    let min_size = Vec2::new(68.0, 26.0);
+    let min_size = Vec2::new(px(68.0), 26.0);
     let text_galley = ui.painter().layout_no_wrap(
         label.to_string(),
-        FontId::proportional(12.0),
+        FontId::proportional(fs(12.0)),
         palette.text,
     );
     let desired = Vec2::new(
@@ -717,7 +760,7 @@ pub fn modern_secondary_button(ui: &mut Ui, palette: &ThemePalette, label: &str)
         rect.center(),
         Align2::CENTER_CENTER,
         label,
-        FontId::proportional(12.0),
+        FontId::proportional(fs(12.0)),
         palette.text,
     );
     resp
@@ -732,7 +775,7 @@ pub fn modern_checkbox(
 ) -> Response {
     let box_sz = 15.0_f32;
     let gap = if label.is_empty() { 0.0 } else { 7.0 };
-    let font = FontId::proportional(12.0);
+    let font = FontId::proportional(fs(12.0));
     let galley = if label.is_empty() {
         None
     } else {
@@ -1148,7 +1191,8 @@ pub fn modern_searchable_combo_resp<T: Clone + PartialEq>(
 
             egui::ComboBox::from_id_salt(base_id)
                 .width(width)
-                .height(270.0)
+                // Popups stay inside their window, which can be a short dialog.
+                .height((ui.ctx().screen_rect().height() - 40.0).clamp(120.0, 270.0))
                 .selected_text(selected_text)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show_ui(ui, |ui| {
@@ -1174,7 +1218,7 @@ pub fn modern_searchable_combo_resp<T: Clone + PartialEq>(
                             ui.spacing_mut().item_spacing.x = 5.0;
                             ui.label(
                                 egui::RichText::new(egui_phosphor::regular::MAGNIFYING_GLASS)
-                                    .size(12.0)
+                                    .size(fs(12.0))
                                     .color(palette.text_muted),
                             );
                             let txt_w = (search_w - 42.0).max(60.0);
@@ -1199,7 +1243,7 @@ pub fn modern_searchable_combo_resp<T: Clone + PartialEq>(
                                     .add(
                                         egui::Button::new(
                                             egui::RichText::new(egui_phosphor::regular::X)
-                                                .size(11.0)
+                                                .size(fs(11.0))
                                                 .color(palette.text_muted),
                                         )
                                         .frame(false),
@@ -1258,7 +1302,7 @@ pub fn modern_searchable_combo_resp<T: Clone + PartialEq>(
                         ui.add_space(4.0);
                         ui.label(
                             egui::RichText::new("No matches")
-                                .size(11.5)
+                                .size(fs(11.5))
                                 .italics()
                                 .color(palette.text_muted),
                         );
@@ -1304,7 +1348,7 @@ pub fn modern_searchable_combo_resp<T: Clone + PartialEq>(
 pub fn form_label(ui: &mut Ui, palette: &ThemePalette, text: &str) {
     ui.label(
         egui::RichText::new(text)
-            .size(12.0)
+            .size(fs(12.0))
             .color(palette.text_muted),
     );
 }

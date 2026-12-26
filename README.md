@@ -23,6 +23,9 @@ It is maintained independently by Barish Rocco Madanoglu, and picks up new featu
 - **Works with Finder** - Double-click a `.tbt` file, or drop it on the window or the Dock icon, to open it in a new tab. Drop a MIDI file on the window to import it.
 - **Apple Silicon and Metal** - Runs natively, with no translation layer. The app icon follows your light or dark appearance.
 
+- **Delay** - Add tempo-synced or millisecond repeats to any track, with feedback, mix and ping pong. No more duplicate tracks.
+- **Real windows** - Settings and every other dialog open in their own Mac window that you can move anywhere.
+
 ## Features from Rabit
 
 - **Full TabIt (`.tbt`) compatibility** - Reads and writes files that still open in the original TabIt.

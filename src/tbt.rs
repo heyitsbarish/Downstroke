@@ -3,6 +3,7 @@ use crate::model::{
     TrackSpace, GM_INSTRUMENTS, MUTED_STRING, OPEN_STRING_TO_MIDI_NOTE,
     OPEN_STRING_TO_MIDI_NOTE_LE6A, STOPPED_STRING,
 };
+use crate::delay::{DelayFx, Repeat};
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
@@ -674,6 +675,7 @@ pub fn parse_tbt_file(data: &[u8]) -> Result<Song, String> {
             initial_cc11: None,
             ext_cc7: BTreeMap::new(),
             ext_cc11: BTreeMap::new(),
+            ext_delay: BTreeMap::new(),
             ext_titles: BTreeMap::new(),
             ext_colors: BTreeMap::new(),
             ext_unknown: serde_json::Map::new(),
@@ -1479,6 +1481,150 @@ fn tempo_bytes(bpm: u16) -> [u8; 3] {
     ]
 }
 
+/// Collects a track's Delay repeats into a MIDI track of their own.
+struct EchoTrack {
+    channels: Vec<u8>,
+    fx: Option<DelayFx>,
+    pan: u8,
+    bank_selects: bool,
+    /// Controller and program changes: (tick, message).
+    controls: Vec<(i128, Vec<u8>)>,
+    held: [Vec<(i128, u8, Repeat)>; 8],
+    /// (channel, note, start, end, velocity)
+    notes: Vec<(u8, u8, i128, i128, u8)>,
+}
+
+impl EchoTrack {
+    fn new(tr: &Track, track_ch: u8, own: &[u8], bank_selects: bool) -> Self {
+        let mut me = Self {
+            channels: if own.is_empty() { vec![track_ch] } else { own.to_vec() },
+            fx: None,
+            pan: tr.pan & 0x7F,
+            bank_selects,
+            controls: Vec::new(),
+            held: Default::default(),
+            notes: Vec::new(),
+        };
+        if own.is_empty() {
+            return me;
+        }
+        if bank_selects && tr.midi_bank != 0 {
+            me.control(0, 0xB0, &[0x00, tr.midi_bank & 0x7F]);
+        }
+        me.control(0, 0xC0, &[tr.clean_program & 0x7F]);
+        for (cc, value) in [
+            (0x07, 127),
+            (0x0A, tr.pan & 0x7F),
+            (0x5B, tr.reverb & 0x7F),
+            (0x5D, tr.chorus & 0x7F),
+            (0x01, tr.modulation & 0x7F),
+            (0x65, 0),
+            (0x64, 0),
+            (0x06, 24),
+            (0x26, 0),
+        ] {
+            me.control(0, 0xB0, &[cc, value]);
+        }
+        me.bend(0, tr.pitch_bend);
+        me
+    }
+
+    fn control(&mut self, tick: i128, status: u8, data: &[u8]) {
+        for &ch in &self.channels {
+            let mut msg = vec![status | ch];
+            msg.extend_from_slice(data);
+            self.controls.push((tick, msg));
+        }
+    }
+
+    fn bend(&mut self, tick: i128, cents: i16) {
+        let p = (((i32::from(cents) + 2400) * 16383) / 4800).clamp(0, 16383) as u16;
+        self.control(tick, 0xE0, &[(p & 0x7F) as u8, ((p >> 7) & 0x7F) as u8]);
+    }
+
+    fn send_pan(&mut self, tick: i128) {
+        let n = self.channels.len();
+        for (slot, &ch) in self.channels.iter().enumerate() {
+            let pan = self.fx.map_or(self.pan, |fx| fx.pan_for(slot, n, self.pan));
+            self.controls.push((tick, vec![0xB0 | ch, 0x0A, pan]));
+        }
+    }
+
+    fn set_fx(&mut self, tick: i128, fx: DelayFx) {
+        self.fx = Some(fx);
+        self.send_pan(tick);
+    }
+
+    fn track_effect(&mut self, tick: i128, e: &TrackEffectChange) {
+        let value = (e.value & 0x7F) as u8;
+        match e.id {
+            track_fx::INSTRUMENT => {
+                if self.bank_selects && (e.value & 0x8000) != 0 {
+                    self.control(tick, 0xB0, &[0x00, ((e.value >> 8) & 0x7F) as u8]);
+                }
+                self.control(tick, 0xC0, &[value]);
+            }
+            track_fx::PAN => {
+                self.pan = value;
+                self.send_pan(tick);
+            }
+            track_fx::REVERB => self.control(tick, 0xB0, &[0x5B, value]),
+            track_fx::CHORUS => self.control(tick, 0xB0, &[0x5D, value]),
+            track_fx::MODULATION => self.control(tick, 0xB0, &[0x01, value]),
+            track_fx::PITCH_BEND => self.bend(tick, e.value as i16),
+            _ => {}
+        }
+    }
+
+    fn note_on(&mut self, string: usize, tick: i128, note: u8, vel: u8, bpm: f64) {
+        if let Some(fx) = self.fx {
+            let repeats = fx.repeats(vel, bpm, TBT_TICKS_PER_SPACE as f64, self.channels.len());
+            self.held[string].extend(repeats.into_iter().map(|r| (tick, note, r)));
+        }
+    }
+
+    fn release(&mut self, string: usize, tick: i128) {
+        for (start, note, r) in std::mem::take(&mut self.held[string]) {
+            let at = i128::from(r.offset);
+            self.notes.push((self.channels[r.slot], note, start + at, tick + at, r.velocity));
+        }
+    }
+
+    fn finish(mut self, name: &str) -> Option<Vec<u8>> {
+        if self.notes.is_empty() {
+            return None;
+        }
+        // Files can't hold overlapping copies of one pitch reliably: end each at the next.
+        self.notes.sort_by_key(|n| (n.0, n.1, n.2));
+        for i in 1..self.notes.len() {
+            let (ch, note, start, ..) = self.notes[i];
+            let prev = &mut self.notes[i - 1];
+            if (prev.0, prev.1) == (ch, note) {
+                prev.3 = prev.3.min(start);
+            }
+        }
+        // At the same tick: note-offs, then controllers, then note-ons.
+        let mut msgs: Vec<(i128, u8, Vec<u8>)> =
+            self.controls.into_iter().map(|(tick, msg)| (tick, 1, msg)).collect();
+        for (ch, note, start, end, vel) in self.notes {
+            if end > start {
+                msgs.push((start, 2, vec![0x90 | ch, note, vel]));
+                msgs.push((end, 0, vec![0x80 | ch, note, 0]));
+            }
+        }
+        msgs.sort_by_key(|m| (m.0, m.1));
+        let mut evs = Vec::new();
+        push_meta_ev(&mut evs, 0, 0x03, &encode_ascii(name));
+        let mut last = 0i128;
+        for (tick, _, msg) in msgs {
+            push_msg_ev(&mut evs, tick - last, &msg);
+            last = tick;
+        }
+        push_meta_ev(&mut evs, 0, 0x2F, &[]);
+        Some(evs.concat())
+    }
+}
+
 pub fn export_midi_bytes(
     song: &Song,
     track_indices: &[usize],
@@ -1489,6 +1635,8 @@ pub fn export_midi_bytes(
 ) -> Vec<u8> {
     let channel_map = song.compute_midi_channel_map();
     let seq = song.build_plain_playback_spaces(!include_repeats);
+    let echo_channels = crate::delay::echo_channels(song, &channel_map);
+    let mut tempo_at_plain = BTreeMap::new();
     let mut encoded_tracks = Vec::new();
 
     // Track 0: Tempo & Time Signature
@@ -1503,7 +1651,6 @@ pub fn export_midi_bytes(
         push_meta_ev(&mut evs, 0, 0x58, &[4, 2, 24, 8]);
         push_meta_ev(&mut evs, 0, 0x51, &tempo_bytes(song.initial_tempo));
 
-        let mut tempo_at_plain = BTreeMap::new();
         for tr in &song.tracks {
             let mut acc = 0.0f64;
             for (sp, space) in tr.spaces.iter().enumerate() {
@@ -1552,6 +1699,8 @@ pub fn export_midi_bytes(
                 )
             });
         push_meta_ev(&mut evs, 0, 0x03, &encode_ascii(&name));
+        let mut echo = EchoTrack::new(tr, ch, &echo_channels[ti], include_bank_selects);
+        let mut cur_bpm = song.effective_initial_bpm();
         if include_bank_selects && tr.midi_bank != 0 {
             push_msg_ev(&mut evs, 0, &[0xB0 | ch, 0x00, tr.midi_bank & 0x7F]);
         }
@@ -1586,6 +1735,9 @@ pub fn export_midi_bytes(
         let mut last_event_tick = 0i128;
 
         for &plain_sp in &seq {
+            if let Some(&bpm) = tempo_at_plain.get(&plain_sp) {
+                cur_bpm = f64::from(bpm);
+            }
             let Some(track_spaces) = plain_to_track.get(&plain_sp) else {
                 tick += TBT_TICKS_PER_SPACE as f64;
                 continue;
@@ -1595,8 +1747,12 @@ pub fn export_midi_bytes(
                 let ratio = space.atr.map_or(1.0, |a| a.factor());
                 let rounded_tick = tick.round() as i128;
 
+                if let Some(&d) = tr.ext_delay.get(&sp) {
+                    echo.set_fx(rounded_tick, d);
+                }
                 if let Some(effs) = tr.track_effects.get(&sp) {
                     for e in effs {
+                        echo.track_effect(rounded_tick, e);
                         match e.id {
                             track_fx::VOLUME => cur_vel = (e.value & 0x7F) as u8,
                             track_fx::INSTRUMENT => {
@@ -1641,6 +1797,7 @@ pub fn export_midi_bytes(
                 let any_events = space.notes[..str_limit].iter().any(|&n| n != 0);
                 if dont_let_ring && any_events {
                     for s in 0..str_limit {
+                        echo.release(s, rounded_tick);
                         let cur = currently_playing[s];
                         if cur != 0 {
                             let off_b = if cur == MUTED_STRING { 0x80 } else { cur };
@@ -1657,6 +1814,7 @@ pub fn export_midi_bytes(
                         if on == 0 {
                             continue;
                         }
+                        echo.release(s, rounded_tick);
                         let cur = currently_playing[s];
                         if cur != 0 {
                             let off_b = if cur == MUTED_STRING { 0x80 } else { cur };
@@ -1688,9 +1846,11 @@ pub fn export_midi_bytes(
                     };
                     push_msg_ev(&mut evs, (rounded_tick - last_event_tick).max(0), &[0x90 | ch, note, vel]);
                     last_event_tick = last_event_tick.max(rounded_tick);
+                    echo.note_on(s, rounded_tick, note, vel, cur_bpm);
 
                     if space.notes[s] == MUTED_STRING {
                         let off_t = rounded_tick + muted_tick_diff;
+                        echo.release(s, off_t);
                         push_msg_ev(&mut evs, (off_t - last_event_tick).max(0), &[0x80 | ch, note, 0]);
                         last_event_tick = last_event_tick.max(off_t);
                         currently_playing[s] = 0;
@@ -1703,6 +1863,7 @@ pub fn export_midi_bytes(
 
         let end_tick = tick.round() as i128;
         for s in 0..str_limit {
+            echo.release(s, end_tick);
             let cur = currently_playing[s];
             if cur != 0 {
                 let off_b = if cur == MUTED_STRING { 0x80 } else { cur };
@@ -1713,6 +1874,9 @@ pub fn export_midi_bytes(
         }
         push_meta_ev(&mut evs, (end_tick - last_event_tick).max(0), 0x2F, &[]);
         encoded_tracks.push(evs.concat());
+        if let Some(bytes) = echo.finish(&format!("{name} (Delay)")) {
+            encoded_tracks.push(bytes);
+        }
     }
 
     let mut out = Vec::new();
